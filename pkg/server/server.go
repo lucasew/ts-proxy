@@ -34,9 +34,9 @@ type Options struct {
 	AuthKey  string
 	Forward  string
 	Handlers []config.HandlerConfig
-	// Store opens the persisted tsnet state for this server. Nil keeps
+	// Store returns the persisted tsnet state for a server key. Nil keeps
 	// tsnet's default file store at StateDir/tailscaled.state.
-	Store statestore.Backend
+	Store statestore.Store
 }
 
 // Server manages a single Tailscale node and its handlers.
@@ -291,13 +291,13 @@ func (s *Server) Close() error {
 	return ts.Close()
 }
 
-// openStateStore builds the persisted state for this server. A nil backend
+// openStateStore builds the persisted state for this server. A nil store
 // leaves tsnet on its default file store under StateDir.
 func (s *Server) openStateStore() (ipn.StateStore, error) {
 	if s.opts.Store == nil {
 		return nil, nil
 	}
-	state, err := s.opts.Store.Store(s.name)
+	state, err := s.opts.Store(s.name)
 	if err != nil {
 		return nil, fmt.Errorf("open state store: %w", err)
 	}

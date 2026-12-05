@@ -32,7 +32,7 @@ Tree-bound: `cmd/ts-proxyd`, `pkg/config`, `pkg/server`, `pkg/handler`, `pkg/sta
 | TEC-2 | Handler `listen` + `upstream_address` | `Listen` / `ListenTLS` / `ListenFunnel` then splice or HTTP reverse proxy | Port-specific publish |
 | TEC-3 | Server `forward` host | `RegisterFallbackTCPHandler` after listeners; dest port N dials `forward:N` | Unmatched inbound TCP published |
 | TEC-4 | `status_listen` | Plain HTTP outside tsnet. `GET /` and `GET /health` | Server state and handler upstream availability |
-| TEC-5 | `state_store` URL | Empty selects `file:<state_dir>`. A bare path or `file:PATH` keeps `PATH/<slug>/tailscaled.state`. `postgres://` runs lewkit `x/db` migrations and namespaced sqlc queries | Persisted tsnet node state |
+| TEC-5 | `state_store` custom arg (`statestore.Arg`) | Empty selects `file:<state_dir>`. A bare path or `file:PATH` keeps `PATH/<slug>/tailscaled.state`. `postgres://` runs lewkit `x/db` migrations and namespaced sqlc queries. `Value()` is a keyed store factory | Persisted tsnet node state |
 
 TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners always win.
 
@@ -65,7 +65,7 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 | `config.Config` | yes | value | after load, no | `Validate` error | mutate while `Supervisor` runs |
 | `config.ServerConfig` | yes | slug key | no | see Errors | set `forward` to `host:port` |
 | `config.HandlerConfig` | yes | `listen` on that server | no | missing listen/upstream | share `listen` on one server |
-| `statestore.Backend` | yes | process | no | `Open` error | reuse after `Close` |
+| `statestore.Arg` | yes | process | backend SM | `Open` error | reuse after `Close` |
 | `server.Server` | yes | slug | lifecycle SM | `ErrNotStarted` before `Start` | `Serve` before `Start` |
 
 ## Commands

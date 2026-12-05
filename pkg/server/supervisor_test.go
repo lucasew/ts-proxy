@@ -14,8 +14,7 @@ import (
 
 func newTestSupervisor(t *testing.T, cfg *config.Config) *Supervisor {
 	t.Helper()
-	sup, err := NewSupervisor(t.Context(), cfg)
-	require.NoError(t, err)
+	sup := NewSupervisor(cfg, nil)
 	t.Cleanup(sup.CloseAll)
 	return sup
 }

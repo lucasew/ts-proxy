@@ -25,21 +25,11 @@ type Supervisor struct {
 	cfg     *config.Config
 	servers []*Server
 	bus     *event.Bus[struct{}]
-	store   statestore.Backend
 }
 
-// NewSupervisor creates a supervisor from a validated config. The state
-// backend is opened once and shared by every server.
-func NewSupervisor(ctx context.Context, cfg *config.Config) (*Supervisor, error) {
-	kind, location, err := config.ParseStateStore(cfg.StateStore, cfg.StateDir)
-	if err != nil {
-		return nil, err
-	}
-	store, err := statestore.Open(ctx, kind, location)
-	if err != nil {
-		return nil, fmt.Errorf("open state store: %w", err)
-	}
-
+// NewSupervisor creates a supervisor from a validated config. store is the
+// keyed factory shared by every server; nil keeps tsnet's default file store.
+func NewSupervisor(cfg *config.Config, store statestore.Store) *Supervisor {
 	bus := event.New[struct{}]()
 	var servers []*Server
 	for _, name := range cfg.ServerNames() {
@@ -66,8 +56,7 @@ func NewSupervisor(ctx context.Context, cfg *config.Config) (*Supervisor, error)
 		cfg:     cfg,
 		servers: servers,
 		bus:     bus,
-		store:   store,
-	}, nil
+	}
 }
 
 // Servers returns all managed servers.
@@ -93,16 +82,11 @@ func (s *Supervisor) StartAll(ctx context.Context) error {
 	return nil
 }
 
-// CloseAll shuts down all servers and the shared state backend.
+// CloseAll shuts down all servers.
 func (s *Supervisor) CloseAll() {
 	for _, srv := range s.servers {
 		if err := srv.Close(); err != nil {
 			tsproxy.ReportError(err, "context", "close error", "server", srv.Name())
-		}
-	}
-	if s.store != nil {
-		if err := s.store.Close(); err != nil {
-			tsproxy.ReportError(err, "context", "state store close error")
 		}
 	}
 }

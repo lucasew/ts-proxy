@@ -50,7 +50,7 @@ func loadConfig(flags cliFlags) (*config.Config, error) {
 		cfg.StateDir = flags.StateDir.Value()
 	}
 	if flags.StateStore.ArgSet() {
-		cfg.StateStore = flags.StateStore.Value()
+		cfg.StateStore = flags.StateStore.Raw()
 	}
 	if flags.StopOnFail.ArgSet() {
 		cfg.StopOnFail = flags.StopOnFail.Value()
