@@ -13,9 +13,11 @@ import (
 	"github.com/lewtec/lewkit/x/event"
 	"github.com/lucasew/ts-proxy/pkg/config"
 	"github.com/lucasew/ts-proxy/pkg/handler"
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 	"github.com/lucasew/ts-proxy/pkg/tsproxy"
 	"golang.org/x/sync/errgroup"
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
 )
 
@@ -32,6 +34,9 @@ type Options struct {
 	AuthKey  string
 	Forward  string
 	Handlers []config.HandlerConfig
+	// Store opens the persisted tsnet state for this server. Nil keeps
+	// tsnet's default file store at StateDir/tailscaled.state.
+	Store statestore.Backend
 }
 
 // Server manages a single Tailscale node and its handlers.
@@ -144,9 +149,16 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("create state dir %s: %w", s.opts.StateDir, err)
 	}
 
+	state, err := s.openStateStore()
+	if err != nil {
+		s.mustTransition(StateFailed)
+		return err
+	}
+
 	ts := &tsnet.Server{
 		Hostname: s.opts.Hostname,
 		Dir:      s.opts.StateDir,
+		Store:    state,
 	}
 	if s.opts.AuthKey != "" {
 		ts.AuthKey = s.opts.AuthKey
@@ -159,7 +171,7 @@ func (s *Server) Start(ctx context.Context) error {
 	defer stopAuth()
 	go s.collectAuthURL(authCtx, ts)
 
-	_, err := ts.Up(ctx)
+	_, err = ts.Up(ctx)
 	stopAuth()
 	s.setAuthURL("")
 	if err != nil {
@@ -277,6 +289,19 @@ func (s *Server) Close() error {
 		return nil
 	}
 	return ts.Close()
+}
+
+// openStateStore builds the persisted state for this server. A nil backend
+// leaves tsnet on its default file store under StateDir.
+func (s *Server) openStateStore() (ipn.StateStore, error) {
+	if s.opts.Store == nil {
+		return nil, nil
+	}
+	state, err := s.opts.Store.Store(s.name)
+	if err != nil {
+		return nil, fmt.Errorf("open state store: %w", err)
+	}
+	return state, nil
 }
 
 // ResetState prepares the server for a restart by resetting the state machine.

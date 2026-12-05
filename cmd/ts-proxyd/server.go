@@ -35,7 +35,10 @@ func (c *serverCmd) Run(ctx context.Context) error {
 	fmt.Fprint(os.Stderr, cfg.DisplayString())
 	fmt.Fprintln(os.Stderr)
 
-	sup := server.NewSupervisor(cfg)
+	sup, err := server.NewSupervisor(ctx, cfg)
+	if err != nil {
+		return err
+	}
 	if c.DryRun.Value() {
 		slog.Info("dry-run mode: authenticating servers...")
 		defer sup.CloseAll()

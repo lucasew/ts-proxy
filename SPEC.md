@@ -22,7 +22,7 @@ Non-goals (this version):
 - Funnel on ports other than the Tailscale Funnel set
 - Preserving the tailnet peer address on the upstream socket
 
-Tree-bound: `cmd/ts-proxyd`, `pkg/config`, `pkg/server`, `pkg/handler`, `pkg/status`, `example-config.yaml`.
+Tree-bound: `cmd/ts-proxyd`, `pkg/config`, `pkg/server`, `pkg/handler`, `pkg/statestore`, `pkg/status`, `example-config.yaml`.
 
 ## Technique
 
@@ -32,6 +32,7 @@ Tree-bound: `cmd/ts-proxyd`, `pkg/config`, `pkg/server`, `pkg/handler`, `pkg/sta
 | TEC-2 | Handler `listen` + `upstream_address` | `Listen` / `ListenTLS` / `ListenFunnel` then splice or HTTP reverse proxy | Port-specific publish |
 | TEC-3 | Server `forward` host | `RegisterFallbackTCPHandler` after listeners; dest port N dials `forward:N` | Unmatched inbound TCP published |
 | TEC-4 | `status_listen` | Plain HTTP outside tsnet. `GET /` and `GET /health` | Server state and handler upstream availability |
+| TEC-5 | `state_store` URL | Empty selects `file:<state_dir>`. A bare path or `file:PATH` keeps `PATH/<slug>/tailscaled.state`. `postgres://` runs lewkit `x/db` migrations and namespaced sqlc queries | Persisted tsnet node state |
 
 TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners always win.
 
@@ -41,6 +42,8 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 |-----------|----------|------|
 | TEC-1, TEC-2, TEC-3 | adopt | `tailscale.com/tsnet` v1.102.3 |
 | TEC-4 | adopt | `github.com/a-h/templ` page, `sakuracss.Load` |
+| TEC-5 file | adopt | `tailscale.com/ipn/store` FileStore |
+| TEC-5 postgres | adopt | `github.com/lewtec/lewkit/x/db` (golang-migrate + pgx), sqlc queries |
 | YAML + flags + env | adopt | `github.com/lewtec/lewkit/x/cmd` |
 | HTTP reverse proxy + WhoIs headers | implement | `pkg/handler/http.go` (same header set as Tailscale serve / tclip) |
 | TCP splice | implement | `pkg/handler/tcp.go` |
@@ -62,6 +65,7 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 | `config.Config` | yes | value | after load, no | `Validate` error | mutate while `Supervisor` runs |
 | `config.ServerConfig` | yes | slug key | no | see Errors | set `forward` to `host:port` |
 | `config.HandlerConfig` | yes | `listen` on that server | no | missing listen/upstream | share `listen` on one server |
+| `statestore.Backend` | yes | process | no | `Open` error | reuse after `Close` |
 | `server.Server` | yes | slug | lifecycle SM | `ErrNotStarted` before `Start` | `Serve` before `Start` |
 
 ## Commands
@@ -85,6 +89,9 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 - INV-9 Funnel MUST exist only through an explicit handler (`ListenFunnel`).
 - INV-10 HTTP handlers MUST add Tailscale WhoIs headers. TCP splice and `forward` MUST NOT invent those headers.
 - INV-11 The status listener MUST be plain HTTP on `status_listen` (default `127.0.0.1:8090`). It MUST NOT use tsnet `Listen`, `ListenTLS`, or `ListenFunnel`. `GET /health` MUST return 200 only when every server state is `running`, and 503 otherwise. `GET /` MUST show each server state and each handler upstream availability. `GET /events` MUST push a server-sent event when a server changes state. `--dry-run` MUST NOT bind it. An empty `status_listen` before defaults is filled. After defaults, a value that is not `host:port` MUST fail `Validate`.
+- INV-12 `state_store` MUST be empty, a bare path, `file:PATH`, or a `postgres://` / `postgresql://` URL. Empty MUST resolve to `file:<state_dir>`. Any other scheme MUST fail `Validate`. `ts-proxyd config` MUST print the resolved value. `--state-store` and `TS_PROXY_STATE_STORE` MUST override it.
+- INV-13 The file backend MUST keep node state at `<PATH>/<slug>/tailscaled.state`. The postgres backend MUST namespace every tsnet state key by server slug, MUST apply `postgres/migrations` on open, and MUST treat a missing row as `ipn.ErrStateNotExist`. `state_dir` MUST remain the local tsnet directory (logs and runtime files) when postgres persists node state.
+- INV-14 A postgres connection or migration failure MUST stop `ts-proxyd server` before any server starts. `--dry-run` MUST use the configured backend for authentication.
 
 ## Errors
 
@@ -92,6 +99,8 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 |-----------|-----------|----------|
 | `Config.Validate` | `forward` contains a port | `ErrForwardHostOnly`, load fails |
 | `Config.Validate` | `status_listen` is not host:port | `ErrStatusListen`, load fails |
+| `Config.Validate` | `state_store` has an unknown scheme or empty file path | `ErrStateStore`, load fails |
+| `statestore.Open` | postgres URL cannot connect or migrate | server command exits 1 before any node starts |
 | `Config.Validate` | unknown handler type | `ErrUnknownHandlerType` |
 | `Config.Validate` | handler missing listen/upstream | `ErrListenRequired` / `ErrUpstreamRequired` |
 | `Config.ExpandEnv` | `${UNSET}` | `ErrUndefinedEnvVar` |
@@ -108,6 +117,9 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 - `GET /events` pushes an update when a server changes state.
 - While a server is authenticating, the page shows its Tailscale login link.
 - `ts-proxyd config` prints the resolved `status_listen` value.
+- With no `state_store`, `ts-proxyd config` prints `file:<state_dir>` and each server keeps state at `<state_dir>/<slug>/tailscaled.state`.
+- With `state_store: postgres://…`, node state survives a node move between hosts because every key is read from and written to postgres.
+- `ts-proxyd config` prints the resolved `state_store` value.
 
 ## Later work
 
