@@ -1,0 +1,12 @@
+version: "2"
+sql:
+    - engine: postgresql
+      schema: postgres/migrations
+      queries:
+        - postgres/state.sql
+      gen:
+        go:
+            package: postgres
+            out: postgres
+            sql_package: database/sql
+            emit_interface: true

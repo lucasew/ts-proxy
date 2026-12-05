@@ -35,7 +35,22 @@ func (c *serverCmd) Run(ctx context.Context) error {
 	fmt.Fprint(os.Stderr, cfg.DisplayString())
 	fmt.Fprintln(os.Stderr)
 
-	sup := server.NewSupervisor(cfg)
+	storeArg := flags.StateStore
+	if !storeArg.ArgSet() {
+		if err := storeArg.Parse(cfg.StateStore); err != nil {
+			return err
+		}
+	}
+	if err := storeArg.Open(ctx, cfg.StateDir); err != nil {
+		return fmt.Errorf("open state store: %w", err)
+	}
+	defer func() {
+		if err := storeArg.Close(); err != nil {
+			slog.Error("closing state store", "err", err)
+		}
+	}()
+
+	sup := server.NewSupervisor(cfg, storeArg.Value())
 	if c.DryRun.Value() {
 		slog.Info("dry-run mode: authenticating servers...")
 		defer sup.CloseAll()

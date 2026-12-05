@@ -49,6 +49,9 @@ func loadConfig(flags cliFlags) (*config.Config, error) {
 	if flags.StateDir.ArgSet() {
 		cfg.StateDir = flags.StateDir.Value()
 	}
+	if flags.StateStore.ArgSet() {
+		cfg.StateStore = flags.StateStore.Raw()
+	}
 	if flags.StopOnFail.ArgSet() {
 		cfg.StopOnFail = flags.StopOnFail.Value()
 	}

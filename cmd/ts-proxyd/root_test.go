@@ -105,6 +105,7 @@ servers:
 	require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o644))
 
 	t.Setenv("TS_PROXY_STATE_DIR", "/from/env")
+	t.Setenv("TS_PROXY_STATE_STORE", "postgres://localhost/envdb")
 	t.Setenv("TS_PROXY_STOP_ON_FAIL", "true")
 	t.Setenv("TS_PROXY_STATUS_LISTEN", "127.0.0.1:9")
 
@@ -113,15 +114,17 @@ servers:
 	cfg, err := loadConfig(fromEnv.Flags)
 	require.NoError(t, err)
 	require.Equal(t, "/from/env", cfg.StateDir)
+	require.Equal(t, "postgres://localhost/envdb", cfg.StateStore)
 	require.True(t, cfg.StopOnFail)
 	require.Equal(t, "127.0.0.1:9", cfg.StatusListen)
 
 	t.Setenv("TS_PROXY_STOP_ON_FAIL", "false")
-	stopped, err := cmd.Parse[root]("--config", cfgPath, "--state-dir", "/from/flag", "--status-listen", "127.0.0.1:8")
+	stopped, err := cmd.Parse[root]("--config", cfgPath, "--state-dir", "/from/flag", "--state-store", "postgres://localhost/flagdb", "--status-listen", "127.0.0.1:8")
 	require.NoError(t, err)
 	cfg, err = loadConfig(stopped.Flags)
 	require.NoError(t, err)
 	assert.Equal(t, "/from/flag", cfg.StateDir)
+	assert.Equal(t, "postgres://localhost/flagdb", cfg.StateStore)
 	assert.False(t, cfg.StopOnFail)
 	assert.Equal(t, "127.0.0.1:8", cfg.StatusListen)
 }
@@ -161,7 +164,7 @@ func TestParseServerFlags(t *testing.T) {
 func TestUsageListsCommands(t *testing.T) {
 	text, err := cmd.Usage[cmd.App[root]]("ts-proxyd")
 	require.NoError(t, err)
-	for _, want := range []string{"server", "config", "--state-dir", "--stop-on-fail", "--status-listen", "--config", "127.0.0.1:8090"} {
+	for _, want := range []string{"server", "config", "--state-dir", "--state-store", "--stop-on-fail", "--status-listen", "--config", "127.0.0.1:8090"} {
 		assert.Contains(t, text, want)
 	}
 }
@@ -193,4 +196,5 @@ servers:
 	require.NoError(t, readErr)
 	require.NoError(t, runErr)
 	require.Contains(t, string(out), "status_listen: 127.0.0.1:8090")
+	require.Contains(t, string(out), "state_store: file:/var/lib/ts-proxy")
 }

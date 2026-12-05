@@ -12,6 +12,13 @@ import (
 	"github.com/lucasew/ts-proxy/pkg/status"
 )
 
+func newTestSupervisor(t *testing.T, cfg *config.Config) *Supervisor {
+	t.Helper()
+	sup := NewSupervisor(cfg, nil)
+	t.Cleanup(sup.CloseAll)
+	return sup
+}
+
 func TestNewSupervisorResolvesTokensAndStateDir(t *testing.T) {
 	cfg := &config.Config{
 		StateDir: "/var/lib/ts-proxy",
@@ -36,7 +43,7 @@ func TestNewSupervisorResolvesTokensAndStateDir(t *testing.T) {
 		},
 	}
 
-	sup := NewSupervisor(cfg)
+	sup := newTestSupervisor(t, cfg)
 	servers := sup.Servers()
 	require.Len(t, servers, 2)
 	require.Equal(t, "api", servers[0].Name())
@@ -57,7 +64,7 @@ func TestNewSupervisorPassesForward(t *testing.T) {
 			},
 		},
 	}
-	sup := NewSupervisor(cfg)
+	sup := newTestSupervisor(t, cfg)
 	servers := sup.Servers()
 	require.Len(t, servers, 1)
 	require.Equal(t, "127.0.0.2", servers[0].opts.Forward)
@@ -76,7 +83,7 @@ func TestSnapshotHealthFollowsRunningState(t *testing.T) {
 			},
 		},
 	}
-	sup := NewSupervisor(cfg)
+	sup := newTestSupervisor(t, cfg)
 	h := status.NewHandler(sup.Snapshot, sup.bus)
 
 	rec := httptest.NewRecorder()
@@ -108,7 +115,7 @@ func TestDisplayAuthenticatedUsesFQDNFallback(t *testing.T) {
 			},
 		},
 	}
-	sup := NewSupervisor(cfg)
+	sup := newTestSupervisor(t, cfg)
 	out := sup.DisplayAuthenticated()
 	require.True(t, strings.HasPrefix(out, "web (my-web)\n"), "got %q", out)
 	for _, part := range []string{":80", "HTTP", "127.0.0.1:8080"} {

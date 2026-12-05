@@ -11,6 +11,7 @@ import (
 	"github.com/lewtec/lewkit/x/event"
 	"github.com/lucasew/ts-proxy/internal/ctxwait"
 	"github.com/lucasew/ts-proxy/pkg/config"
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 	"github.com/lucasew/ts-proxy/pkg/status"
 	"github.com/lucasew/ts-proxy/pkg/tsproxy"
 )
@@ -26,8 +27,9 @@ type Supervisor struct {
 	bus     *event.Bus[struct{}]
 }
 
-// NewSupervisor creates a supervisor from a validated config.
-func NewSupervisor(cfg *config.Config) *Supervisor {
+// NewSupervisor creates a supervisor from a validated config. store is the
+// keyed factory shared by every server; nil keeps tsnet's default file store.
+func NewSupervisor(cfg *config.Config, store statestore.Store) *Supervisor {
 	bus := event.New[struct{}]()
 	var servers []*Server
 	for _, name := range cfg.ServerNames() {
@@ -45,6 +47,7 @@ func NewSupervisor(cfg *config.Config) *Supervisor {
 			AuthKey:  authKey,
 			Forward:  scfg.Forward,
 			Handlers: scfg.Handlers,
+			Store:    store,
 		})
 		srv.bus = bus
 		servers = append(servers, srv)
@@ -133,6 +136,8 @@ func (s *Supervisor) Snapshot() []status.Server {
 // The listener is bound before any server starts. A bind error returns without
 // leaving nodes up. The status goroutine exits when ctx is canceled.
 func (s *Supervisor) Run(ctx context.Context) error {
+	defer s.CloseAll()
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

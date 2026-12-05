@@ -223,6 +223,59 @@ func TestSetDefaults(t *testing.T) {
 	assert.Equal(t, ":2222", srv.Handlers[2].Listen)
 }
 
+func TestSetDefaultsStateStore(t *testing.T) {
+	cfg := Config{}
+	cfg.SetDefaults()
+	assert.Equal(t, "file:/var/lib/ts-proxy", cfg.StateStore)
+}
+
+func TestParseStateStore(t *testing.T) {
+	tests := []struct {
+		name     string
+		raw      string
+		stateDir string
+		wantKind StateStoreKind
+		wantLoc  string
+		wantErr  bool
+	}{
+		{name: "empty uses state dir", raw: "", stateDir: "/var/lib/ts-proxy", wantKind: StateStoreFile, wantLoc: "/var/lib/ts-proxy"},
+		{name: "bare path", raw: "/tmp/state", wantKind: StateStoreFile, wantLoc: "/tmp/state"},
+		{name: "file URL", raw: "file:/tmp/state", wantKind: StateStoreFile, wantLoc: "/tmp/state"},
+		{name: "file URL with hostless slash", raw: "file:///tmp/state", wantKind: StateStoreFile, wantLoc: "/tmp/state"},
+		{name: "postgres URL", raw: "postgres://user:pass@localhost/db", wantKind: StateStorePostgres, wantLoc: "postgres://user:pass@localhost/db"},
+		{name: "postgresql URL", raw: "postgresql://localhost/db", wantKind: StateStorePostgres, wantLoc: "postgresql://localhost/db"},
+		{name: "unknown scheme", raw: "mysql://localhost/db", wantErr: true},
+		{name: "empty file path", raw: "file:", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kind, loc, err := ParseStateStore(tt.raw, tt.stateDir)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, ErrStateStore)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantKind, kind)
+			assert.Equal(t, tt.wantLoc, loc)
+		})
+	}
+}
+
+func TestValidateRejectsUnknownStateStore(t *testing.T) {
+	cfg := validConfig()
+	cfg.StateStore = "redis://localhost/0"
+	require.ErrorIs(t, cfg.Validate(), ErrStateStore)
+}
+
+func TestExpandEnvStateStore(t *testing.T) {
+	t.Setenv("TEST_STATE_STORE", "postgres://localhost/state")
+	cfg := validConfig()
+	cfg.StateStore = "${TEST_STATE_STORE}"
+	require.NoError(t, cfg.ExpandEnv())
+	assert.Equal(t, "postgres://localhost/state", cfg.StateStore)
+}
+
 func TestExpandEnv(t *testing.T) {
 	t.Setenv("TEST_TS_KEY", "tskey-test-value")
 
