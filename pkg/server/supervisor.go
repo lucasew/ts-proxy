@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/lewtec/lewkit/x/event"
 	"github.com/lucasew/ts-proxy/internal/ctxwait"
 	"github.com/lucasew/ts-proxy/pkg/config"
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 	"github.com/lucasew/ts-proxy/pkg/status"
 	"github.com/lucasew/ts-proxy/pkg/tsproxy"
 )
@@ -26,9 +26,14 @@ type Supervisor struct {
 	bus     *event.Bus[struct{}]
 }
 
-// NewSupervisor creates a supervisor from a validated config.
+// NewSupervisor creates a supervisor from a validated config. Every server
+// shares cfg.State, which the caller opened before building the supervisor.
 func NewSupervisor(cfg *config.Config) *Supervisor {
 	bus := event.New[struct{}]()
+	var store statestore.Store
+	if cfg.State.IsSet() {
+		store = cfg.State.Store
+	}
 	var servers []*Server
 	for _, name := range cfg.ServerNames() {
 		scfg := cfg.Servers[name]
@@ -38,13 +43,13 @@ func NewSupervisor(cfg *config.Config) *Supervisor {
 				authKey = tok.AuthKey
 			}
 		}
-		stateDir := filepath.Join(cfg.StateDir, name)
 		srv := NewServer(name, Options{
 			Hostname: scfg.Hostname,
-			StateDir: stateDir,
+			StateDir: cfg.State.Dir(name),
 			AuthKey:  authKey,
 			Forward:  scfg.Forward,
 			Handlers: scfg.Handlers,
+			Store:    store,
 		})
 		srv.bus = bus
 		servers = append(servers, srv)
@@ -133,6 +138,8 @@ func (s *Supervisor) Snapshot() []status.Server {
 // The listener is bound before any server starts. A bind error returns without
 // leaving nodes up. The status goroutine exits when ctx is canceled.
 func (s *Supervisor) Run(ctx context.Context) error {
+	defer s.CloseAll()
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

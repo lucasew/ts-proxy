@@ -6,10 +6,10 @@
 # (e.g. ${TS_AUTHKEY} or ${MY_SECRET_KEY}).
 #
 # You can also override top-level fields via flags or environment variables:
-#   --state-dir /path
+#   --state /path-or-postgres-url
 #   --stop-on-fail
 #   --status-listen 127.0.0.1:8090
-#   TS_PROXY_STATE_DIR=/path
+#   TS_PROXY_STATE=/path-or-postgres-url
 #   TS_PROXY_STOP_ON_FAIL=true
 #   TS_PROXY_STATUS_LISTEN=127.0.0.1:8090
 #
@@ -17,7 +17,16 @@
 #   ts-proxyd config --config example-config.yaml
 # It prints the fully resolved configuration (after defaults and env expansion).
 
-state_dir: "${STATE_DIR}"
+# Where every server keeps its persisted Tailscale node state. One backend for
+# the whole process; keys are namespaced by server slug. There is no default:
+# a config with servers must set it.
+#
+# A folder or file:PATH writes <PATH>/<slug>/tailscaled.state.
+# postgres runs lewkit x/db migrations and keeps state in ts_proxy_state:
+# state: "postgres://user:password@db.example.com:5432/tsproxy?sslmode=require"
+# state: "${TS_PROXY_STATE}"
+state: "/var/lib/ts-proxy"
+
 stop_on_fail: false   # If true, any server failure stops the whole process
 
 # Loopback page (GET /) and GET /health. Default 127.0.0.1:8090.
@@ -31,8 +40,8 @@ tokens:
     auth_key: "${TS_AUTHKEY_STAGING}"
 
 # One or more independent Tailscale nodes ("servers").
-# Each gets its own tsnet instance, state directory (under state_dir/<name>),
-# and set of handlers.
+# Each gets its own tsnet instance, state namespace (<state>/<name> for the
+# file backend), and set of handlers.
 servers:
   # Simple HTTP proxy on the Tailnet only (no TLS, no Funnel).
   web:

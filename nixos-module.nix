@@ -12,7 +12,7 @@ let
 
   # Build the YAML config from NixOS module options
   configContent = {
-    state_dir = "/data";
+    state = cfg.state;
     stop_on_fail = cfg.stopOnFail;
     status_listen = cfg.statusListen;
 
@@ -84,6 +84,16 @@ in
         description = "Data dir";
         type = lib.types.str;
         default = "/var/lib/ts-proxy";
+      };
+
+      state = lib.mkOption {
+        description = ''
+          State backend for every server: a folder, file:PATH, or a
+          postgres:// URL. The file backend keeps <PATH>/<slug>/tailscaled.state.
+          Use "''${TS_PROXY_STATE}" to read the value from environmentFile.
+        '';
+        type = lib.types.str;
+        default = "/data";
       };
 
       stopOnFail = lib.mkOption {

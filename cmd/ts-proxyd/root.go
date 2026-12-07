@@ -46,8 +46,8 @@ func loadConfig(flags cliFlags) (*config.Config, error) {
 		}
 	}
 
-	if flags.StateDir.ArgSet() {
-		cfg.StateDir = flags.StateDir.Value()
+	if flags.State.ArgSet() {
+		cfg.State = flags.State
 	}
 	if flags.StopOnFail.ArgSet() {
 		cfg.StopOnFail = flags.StopOnFail.Value()
@@ -63,7 +63,7 @@ func loadConfig(flags cliFlags) (*config.Config, error) {
 	}
 	// ExpandEnv treats a set-but-empty env var as success and substitutes "".
 	// Re-apply defaults so empty expansions fall back instead of shipping a
-	// blank state_dir / hostname / listen into Validate and runtime.
+	// blank hostname / listen into Validate and runtime.
 	cfg.SetDefaults()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validating config: %w", err)

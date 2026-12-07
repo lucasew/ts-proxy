@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
@@ -34,7 +36,7 @@ const DefaultStatusListen = "127.0.0.1:8090"
 
 // Config is the top-level configuration for ts-proxy.
 type Config struct {
-	StateDir     string                  `mapstructure:"state_dir" yaml:"state_dir"`
+	State        statestore.State        `mapstructure:"state" yaml:"state"`
 	StopOnFail   bool                    `mapstructure:"stop_on_fail" yaml:"stop_on_fail"`
 	StatusListen string                  `mapstructure:"status_listen" yaml:"status_listen"`
 	Tokens       map[string]TokenConfig  `mapstructure:"tokens" yaml:"tokens"`
@@ -81,9 +83,6 @@ func ValidateSlug(slug string) error {
 
 // SetDefaults fills in default values for unset fields.
 func (c *Config) SetDefaults() {
-	if c.StateDir == "" {
-		c.StateDir = "/var/lib/ts-proxy"
-	}
 	if c.StatusListen == "" {
 		c.StatusListen = DefaultStatusListen
 	}
@@ -125,7 +124,7 @@ func (c *Config) SetDefaults() {
 // in all string fields of the configuration.
 //
 // Supported fields:
-//   - state_dir
+//   - state
 //   - status_listen
 //   - tokens.<name>.auth_key
 //   - servers.<name>.hostname
@@ -181,8 +180,11 @@ func (c *Config) ExpandEnv() error {
 
 	// Top level
 	var err error
-	c.StateDir, err = expand("state_dir", c.StateDir)
+	rawState, err := expand("state", c.State.Raw())
 	collect(err)
+	if parseErr := c.State.Parse(rawState); parseErr != nil {
+		collect(parseErr)
+	}
 
 	c.StatusListen, err = expand("status_listen", c.StatusListen)
 	collect(err)
@@ -232,6 +234,11 @@ func (c *Config) ExpandEnv() error {
 func (c *Config) Validate() error {
 	if err := validateStatusListen(c.StatusListen); err != nil {
 		return err
+	}
+	if c.State.IsSet() || len(c.Servers) > 0 {
+		if err := c.State.Validate(); err != nil {
+			return err
+		}
 	}
 	for name := range c.Tokens {
 		if err := ValidateSlug(name); err != nil {
