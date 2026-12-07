@@ -1,14 +1,14 @@
 [tools]
-"github:lucasew/workspaced" = "0.2.1"
+"github:lewtec/modot" = "0.20.4"
 go = "1.27.4"
 goreleaser = "2.20.3"
 svu = "3.4.4"
 
 [tasks.lint]
-run = "workspaced codebase lint"
+run = "modot codebase lint"
 
 [tasks.format]
-run = "workspaced codebase format"
+run = "modot codebase format"
 
 [tasks.build]
 run = "go build ./..."
