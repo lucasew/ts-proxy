@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lucasew/ts-proxy/pkg/config"
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 )
 
 func TestDefaultConfigPathsPreferWorkingDirectory(t *testing.T) {
@@ -60,7 +61,7 @@ func TestLoadConfigEmptyEnvExpansionReappliesDefaults(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "ts-proxy.yaml")
 	content := `
-state_dir: "${TS_PROXY_TEST_EMPTY_STATE}"
+state: /tmp/ts-proxy-state
 status_listen: "${TS_PROXY_TEST_EMPTY_STATUS}"
 servers:
   web:
@@ -70,7 +71,6 @@ servers:
         upstream_address: "127.0.0.1:8080"
 `
 	require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o644))
-	t.Setenv("TS_PROXY_TEST_EMPTY_STATE", "")
 	t.Setenv("TS_PROXY_TEST_EMPTY_HOST", "")
 	t.Setenv("TS_PROXY_TEST_EMPTY_STATUS", "")
 
@@ -78,7 +78,7 @@ servers:
 	require.NoError(t, err)
 	cfg, err := loadConfig(got.Flags)
 	require.NoError(t, err)
-	assert.Equal(t, "/var/lib/ts-proxy", cfg.StateDir)
+	assert.Equal(t, "/tmp/ts-proxy-state", cfg.State.Raw())
 	assert.Equal(t, config.DefaultStatusListen, cfg.StatusListen)
 	srv, ok := cfg.Servers["web"]
 	require.True(t, ok, "missing server web")
@@ -88,11 +88,31 @@ servers:
 	}
 }
 
+func TestLoadConfigRejectsEmptyStateExpansion(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "ts-proxy.yaml")
+	content := `
+state: "${TS_PROXY_TEST_EMPTY_STATE}"
+servers:
+  web:
+    handlers:
+      - type: http
+        upstream_address: "127.0.0.1:8080"
+`
+	require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o644))
+	t.Setenv("TS_PROXY_TEST_EMPTY_STATE", "")
+
+	got, err := cmd.Parse[root]("--config", cfgPath)
+	require.NoError(t, err)
+	_, err = loadConfig(got.Flags)
+	require.ErrorIs(t, err, statestore.ErrStateRequired)
+}
+
 func TestLoadConfigFlagAndEnvOverrideFile(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "ts-proxy.yaml")
 	content := `
-state_dir: /from/file
+state: /from/file
 stop_on_fail: true
 status_listen: "127.0.0.1:1"
 servers:
@@ -104,8 +124,7 @@ servers:
 `
 	require.NoError(t, os.WriteFile(cfgPath, []byte(content), 0o644))
 
-	t.Setenv("TS_PROXY_STATE_DIR", "/from/env")
-	t.Setenv("TS_PROXY_STATE_STORE", "postgres://localhost/envdb")
+	t.Setenv("TS_PROXY_STATE", "postgres://localhost/envdb")
 	t.Setenv("TS_PROXY_STOP_ON_FAIL", "true")
 	t.Setenv("TS_PROXY_STATUS_LISTEN", "127.0.0.1:9")
 
@@ -113,18 +132,16 @@ servers:
 	require.NoError(t, err)
 	cfg, err := loadConfig(fromEnv.Flags)
 	require.NoError(t, err)
-	require.Equal(t, "/from/env", cfg.StateDir)
-	require.Equal(t, "postgres://localhost/envdb", cfg.StateStore)
+	require.Equal(t, "postgres://localhost/envdb", cfg.State.Raw())
 	require.True(t, cfg.StopOnFail)
 	require.Equal(t, "127.0.0.1:9", cfg.StatusListen)
 
 	t.Setenv("TS_PROXY_STOP_ON_FAIL", "false")
-	stopped, err := cmd.Parse[root]("--config", cfgPath, "--state-dir", "/from/flag", "--state-store", "postgres://localhost/flagdb", "--status-listen", "127.0.0.1:8")
+	stopped, err := cmd.Parse[root]("--config", cfgPath, "--state", "postgres://localhost/flagdb", "--status-listen", "127.0.0.1:8")
 	require.NoError(t, err)
 	cfg, err = loadConfig(stopped.Flags)
 	require.NoError(t, err)
-	assert.Equal(t, "/from/flag", cfg.StateDir)
-	assert.Equal(t, "postgres://localhost/flagdb", cfg.StateStore)
+	assert.Equal(t, "postgres://localhost/flagdb", cfg.State.Raw())
 	assert.False(t, cfg.StopOnFail)
 	assert.Equal(t, "127.0.0.1:8", cfg.StatusListen)
 }
@@ -164,7 +181,7 @@ func TestParseServerFlags(t *testing.T) {
 func TestUsageListsCommands(t *testing.T) {
 	text, err := cmd.Usage[cmd.App[root]]("ts-proxyd")
 	require.NoError(t, err)
-	for _, want := range []string{"server", "config", "--state-dir", "--state-store", "--stop-on-fail", "--status-listen", "--config", "127.0.0.1:8090"} {
+	for _, want := range []string{"server", "config", "--state", "--stop-on-fail", "--status-listen", "--config", "127.0.0.1:8090"} {
 		assert.Contains(t, text, want)
 	}
 }
@@ -173,6 +190,7 @@ func TestConfigCommandPrintsResolvedStatusListen(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "ts-proxy.yaml")
 	content := `
+state: /var/lib/ts-proxy
 servers:
   web:
     handlers:
@@ -196,5 +214,5 @@ servers:
 	require.NoError(t, readErr)
 	require.NoError(t, runErr)
 	require.Contains(t, string(out), "status_listen: 127.0.0.1:8090")
-	require.Contains(t, string(out), "state_store: file:/var/lib/ts-proxy")
+	require.Contains(t, string(out), "state: file:/var/lib/ts-proxy")
 }

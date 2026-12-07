@@ -13,9 +13,9 @@ with your Tailscale account. You can supply an auth key via the environment (see
 on first start.
 
 After the initial login, Tailscale stores certificates and node state in the
-configured `state_store`. By default this is a folder under `state_dir` with a
-subdirectory per server slug; it can also be a postgres database. Local runtime
-files stay under `state_dir`. Subsequent starts normally require no interaction.
+configured `state`. It can be a folder (one subdirectory per server slug) or a
+postgres database. There is no default, so a config with servers sets `state`.
+Subsequent starts normally require no interaction.
 
 As the [main build of Tailscale](https://tailscale.com/s/serve-headers), you
 can get information about the user accessing the service using the following
@@ -65,8 +65,7 @@ Global flags (available to all commands):
   `ts-proxy.yaml` in the current directory, the user config directory
   (`os.UserConfigDir`/ts-proxy, which follows `XDG_CONFIG_HOME` on Unix), and
   `/etc/ts-proxy/`.
-- `--state-dir` – base directory for local Tailscale files (overwrites the value in the config file).
-- `--state-store` – state backend URL: a folder, `file:PATH`, or `postgres://…` (overwrites the value in the config file). Defaults to `file:<state-dir>`.
+- `--state` – state backend: a folder, `file:PATH`, or `postgres://…` (overwrites the value in the config file). There is no default.
 - `--stop-on-fail` – if any server fails, stop the whole process (instead of restarting the failed one).
 - `--status-listen` – status listener address. Default `127.0.0.1:8090`. A bare port listens on every interface (`8090` means `:8090`).
 
@@ -92,24 +91,28 @@ Keep `status_listen` on a loopback address. The page shows upstream addresses. S
 
 ## State backend
 
-`state_store` chooses where each Tailscale node keeps its persisted state. It is one setting for the whole process, so every server uses the same backend with its state namespaced by slug.
+`state` chooses where each Tailscale node keeps its persisted state. It is one setting for the whole process, so every server uses the same backend with its state namespaced by slug. There is no default: a config with servers must set it.
 
-The default is a folder: `file:<state_dir>`. It keeps `<state_dir>/<slug>/tailscaled.state`, which is the same layout as earlier releases. A bare path and `file:PATH` both select this backend.
+A folder and `file:PATH` select the file backend. It keeps `<PATH>/<slug>/tailscaled.state`, which is the same layout as earlier releases.
+
+```yaml
+state: /var/lib/ts-proxy
+```
 
 To share state between hosts, use postgres:
 
 ```yaml
-state_store: "postgres://user:password@db.example.com:5432/tsproxy?sslmode=require"
+state: "postgres://user:password@db.example.com:5432/tsproxy?sslmode=require"
 ```
 
-The postgres backend uses [lewkit's database package](https://github.com/lewtec/lewkit/tree/main/x/db). It applies the embedded migrations when it opens and stores every node state key in `ts_proxy_state`, keyed by server slug. `state_dir` still holds local tsnet runtime files and logs.
+The postgres backend uses [lewkit's database package](https://github.com/lewtec/lewkit/tree/main/x/db). It applies the embedded migrations when it opens and stores every node state key in `ts_proxy_state`, keyed by server slug. Local tsnet runtime files stay under `os.UserConfigDir()/ts-proxy/<slug>`.
 
 ```yaml
-# Override the backend without editing the file.
-state_store: "${TS_PROXY_STATE_STORE}"
+# Read the backend from the environment.
+state: "${TS_PROXY_STATE}"
 ```
 
-Set it in YAML, or override it with `--state-store` or `TS_PROXY_STATE_STORE`.
+Set it in YAML, or override it with `--state` or `TS_PROXY_STATE`.
 
 ## Configuration
 
@@ -127,9 +130,9 @@ See the well-commented [example-config.yaml](example-config.yaml) in the root of
 A minimal example:
 
 ```yaml
-state_dir: /var/lib/ts-proxy
-# Optional. Default: file:/var/lib/ts-proxy
-# state_store: "postgres://user:password@db.example.com:5432/tsproxy?sslmode=require"
+state: /var/lib/ts-proxy
+# Or point every server at one postgres database:
+# state: "postgres://user:password@db.example.com:5432/tsproxy?sslmode=require"
 stop_on_fail: false
 
 tokens:
@@ -171,11 +174,11 @@ A server with no handlers and no `forward` is valid. The node stays on the tailn
 
 ### Important notes about configuration
 - Server and token names must match `^[a-zA-Z0-9_]+$` (letters, numbers, underscore).
-- The file backend keeps each server in `state_dir/<server-name>/tailscaled.state`.
-- `state_store` values containing `${VAR}` are expanded at load time using the process environment.
+- The file backend keeps each server in `<state>/<server-name>/tailscaled.state`.
+- `state` values containing `${VAR}` are expanded at load time using the process environment.
 - `auth_key` values containing `${VAR}` are expanded at load time using the process environment.
 - The `config` subcommand shows you exactly what will be used after defaults are applied and variables expanded.
-- You can override `state_dir`, `state_store`, `stop_on_fail`, and `status_listen` from the command line or `TS_PROXY_STATE_DIR`, `TS_PROXY_STATE_STORE`, `TS_PROXY_STOP_ON_FAIL`, and `TS_PROXY_STATUS_LISTEN`.
+- You can override `state`, `stop_on_fail`, and `status_listen` from the command line or `TS_PROXY_STATE`, `TS_PROXY_STOP_ON_FAIL`, and `TS_PROXY_STATUS_LISTEN`.
 
 ## Release schedule
 Version structure example: 0.7.10

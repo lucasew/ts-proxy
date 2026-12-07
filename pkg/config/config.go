@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 )
 
 var slugPattern = regexp.MustCompile(`^[a-zA-Z0-9_]+$`)
@@ -27,25 +28,15 @@ var (
 	ErrUndefinedEnvVar    = errors.New("references undefined environment variable(s)")
 	ErrForwardHostOnly    = errors.New("forward must be a host without a port")
 	ErrStatusListen       = errors.New("status_listen must be host:port")
-	ErrStateStore         = errors.New("state_store must be a file path, file:PATH, or postgres URL")
 )
 
 // DefaultStatusListen is the loopback address of the status page and /health
 // when status_listen is empty.
 const DefaultStatusListen = "127.0.0.1:8090"
 
-// StateStoreKind identifies the backend that persists tsnet node state.
-type StateStoreKind string
-
-const (
-	StateStoreFile     StateStoreKind = "file"
-	StateStorePostgres StateStoreKind = "postgres"
-)
-
 // Config is the top-level configuration for ts-proxy.
 type Config struct {
-	StateDir     string                  `mapstructure:"state_dir" yaml:"state_dir"`
-	StateStore   string                  `mapstructure:"state_store" yaml:"state_store"`
+	State        statestore.State        `mapstructure:"state" yaml:"state"`
 	StopOnFail   bool                    `mapstructure:"stop_on_fail" yaml:"stop_on_fail"`
 	StatusListen string                  `mapstructure:"status_listen" yaml:"status_listen"`
 	Tokens       map[string]TokenConfig  `mapstructure:"tokens" yaml:"tokens"`
@@ -92,14 +83,6 @@ func ValidateSlug(slug string) error {
 
 // SetDefaults fills in default values for unset fields.
 func (c *Config) SetDefaults() {
-	if c.StateDir == "" {
-		c.StateDir = "/var/lib/ts-proxy"
-	}
-	// "file:" means an env expansion left the path empty; fall back to the
-	// state directory instead of shipping a blank path into Validate.
-	if c.StateStore == "" || c.StateStore == "file:" {
-		c.StateStore = "file:" + c.StateDir
-	}
 	if c.StatusListen == "" {
 		c.StatusListen = DefaultStatusListen
 	}
@@ -137,48 +120,11 @@ func (c *Config) SetDefaults() {
 	}
 }
 
-// ParseStateStore resolves a state_store URL into a backend kind and location.
-//
-// An empty URL selects the file backend rooted at stateDir. A bare path and a
-// file:PATH URL select the file backend. postgres:// and postgresql:// select
-// the postgres backend and return the original URL as the location.
-func ParseStateStore(rawURL, stateDir string) (StateStoreKind, string, error) {
-	raw := strings.TrimSpace(rawURL)
-	if raw == "" {
-		return StateStoreFile, stateDir, nil
-	}
-
-	switch {
-	case strings.HasPrefix(raw, "postgres://"), strings.HasPrefix(raw, "postgresql://"):
-		return StateStorePostgres, raw, nil
-	case strings.HasPrefix(raw, "file:"):
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", "", fmt.Errorf("%w: %q", ErrStateStore, raw)
-		}
-		path := u.Path
-		if u.Opaque != "" {
-			path = u.Opaque
-		} else if u.Host != "" {
-			path = u.Host + u.Path
-		}
-		if path == "" {
-			return "", "", fmt.Errorf("%w: empty file path", ErrStateStore)
-		}
-		return StateStoreFile, path, nil
-	case strings.Contains(raw, "://"):
-		return "", "", fmt.Errorf("%w: %q", ErrStateStore, raw)
-	default:
-		return StateStoreFile, raw, nil
-	}
-}
-
 // ExpandEnv expands environment variable references (using ${VAR} or $VAR syntax)
 // in all string fields of the configuration.
 //
 // Supported fields:
-//   - state_dir
-//   - state_store
+//   - state
 //   - status_listen
 //   - tokens.<name>.auth_key
 //   - servers.<name>.hostname
@@ -234,11 +180,11 @@ func (c *Config) ExpandEnv() error {
 
 	// Top level
 	var err error
-	c.StateDir, err = expand("state_dir", c.StateDir)
+	rawState, err := expand("state", c.State.Raw())
 	collect(err)
-
-	c.StateStore, err = expand("state_store", c.StateStore)
-	collect(err)
+	if parseErr := c.State.Parse(rawState); parseErr != nil {
+		collect(parseErr)
+	}
 
 	c.StatusListen, err = expand("status_listen", c.StatusListen)
 	collect(err)
@@ -289,8 +235,10 @@ func (c *Config) Validate() error {
 	if err := validateStatusListen(c.StatusListen); err != nil {
 		return err
 	}
-	if _, _, err := ParseStateStore(c.StateStore, c.StateDir); err != nil {
-		return err
+	if c.State.IsSet() || len(c.Servers) > 0 {
+		if err := c.State.Validate(); err != nil {
+			return err
+		}
 	}
 	for name := range c.Tokens {
 		if err := ValidateSlug(name); err != nil {

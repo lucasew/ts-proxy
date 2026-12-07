@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 )
 
 func TestValidateSlug(t *testing.T) {
@@ -48,9 +50,17 @@ func withWeb(c *Config, edit func(*ServerConfig)) {
 	c.Servers["web"] = srv
 }
 
-func validConfig() Config {
+func fileState(t *testing.T, path string) statestore.State {
+	t.Helper()
+	var state statestore.State
+	require.NoError(t, state.Parse(path))
+	return state
+}
+
+func validConfig(t *testing.T) Config {
+	t.Helper()
 	return Config{
-		StateDir: "/tmp/test",
+		State: fileState(t, "/tmp/test"),
 		Tokens: map[string]TokenConfig{
 			"default": {AuthKey: "tskey-test"},
 		},
@@ -186,7 +196,7 @@ func TestConfigValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cfg := validConfig()
+			cfg := validConfig(t)
 			tt.modify(&cfg)
 			err := cfg.Validate()
 			if tt.wantErr == nil {
@@ -212,7 +222,7 @@ func TestSetDefaults(t *testing.T) {
 	}
 	cfg.SetDefaults()
 
-	assert.Equal(t, "/var/lib/ts-proxy", cfg.StateDir)
+	assert.False(t, cfg.State.IsSet())
 	assert.Equal(t, DefaultStatusListen, cfg.StatusListen)
 
 	srv := cfg.Servers["myapp"]
@@ -223,57 +233,24 @@ func TestSetDefaults(t *testing.T) {
 	assert.Equal(t, ":2222", srv.Handlers[2].Listen)
 }
 
-func TestSetDefaultsStateStore(t *testing.T) {
+func TestSetDefaultsLeavesStateUnset(t *testing.T) {
 	cfg := Config{}
 	cfg.SetDefaults()
-	assert.Equal(t, "file:/var/lib/ts-proxy", cfg.StateStore)
+	assert.False(t, cfg.State.IsSet())
 }
 
-func TestParseStateStore(t *testing.T) {
-	tests := []struct {
-		name     string
-		raw      string
-		stateDir string
-		wantKind StateStoreKind
-		wantLoc  string
-		wantErr  bool
-	}{
-		{name: "empty uses state dir", raw: "", stateDir: "/var/lib/ts-proxy", wantKind: StateStoreFile, wantLoc: "/var/lib/ts-proxy"},
-		{name: "bare path", raw: "/tmp/state", wantKind: StateStoreFile, wantLoc: "/tmp/state"},
-		{name: "file URL", raw: "file:/tmp/state", wantKind: StateStoreFile, wantLoc: "/tmp/state"},
-		{name: "file URL with hostless slash", raw: "file:///tmp/state", wantKind: StateStoreFile, wantLoc: "/tmp/state"},
-		{name: "postgres URL", raw: "postgres://user:pass@localhost/db", wantKind: StateStorePostgres, wantLoc: "postgres://user:pass@localhost/db"},
-		{name: "postgresql URL", raw: "postgresql://localhost/db", wantKind: StateStorePostgres, wantLoc: "postgresql://localhost/db"},
-		{name: "unknown scheme", raw: "mysql://localhost/db", wantErr: true},
-		{name: "empty file path", raw: "file:", wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			kind, loc, err := ParseStateStore(tt.raw, tt.stateDir)
-			if tt.wantErr {
-				require.Error(t, err)
-				assert.ErrorIs(t, err, ErrStateStore)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.wantKind, kind)
-			assert.Equal(t, tt.wantLoc, loc)
-		})
-	}
+func TestValidateRequiresStateWithServers(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.State = statestore.State{}
+	require.ErrorIs(t, cfg.Validate(), statestore.ErrStateRequired)
 }
 
-func TestValidateRejectsUnknownStateStore(t *testing.T) {
-	cfg := validConfig()
-	cfg.StateStore = "redis://localhost/0"
-	require.ErrorIs(t, cfg.Validate(), ErrStateStore)
-}
-
-func TestExpandEnvStateStore(t *testing.T) {
-	t.Setenv("TEST_STATE_STORE", "postgres://localhost/state")
-	cfg := validConfig()
-	cfg.StateStore = "${TEST_STATE_STORE}"
+func TestExpandEnvState(t *testing.T) {
+	t.Setenv("TEST_STATE", "postgres://localhost/state")
+	cfg := validConfig(t)
+	require.NoError(t, cfg.State.Parse("${TEST_STATE}"))
 	require.NoError(t, cfg.ExpandEnv())
-	assert.Equal(t, "postgres://localhost/state", cfg.StateStore)
+	assert.Equal(t, "postgres://localhost/state", cfg.State.Raw())
 }
 
 func TestExpandEnv(t *testing.T) {
@@ -292,20 +269,20 @@ func TestExpandEnv(t *testing.T) {
 
 func TestExpandEnvForward(t *testing.T) {
 	t.Setenv("TEST_FORWARD_HOST", "127.0.0.2")
-	cfg := validConfig()
+	cfg := validConfig(t)
 	withWeb(&cfg, func(srv *ServerConfig) { srv.Forward = "${TEST_FORWARD_HOST}" })
 	require.NoError(t, cfg.ExpandEnv())
 	require.Equal(t, "127.0.0.2", cfg.Servers["web"].Forward)
 }
 
 func TestDisplayStringForward(t *testing.T) {
-	cfg := validConfig()
+	cfg := validConfig(t)
 	withWeb(&cfg, func(srv *ServerConfig) { srv.Forward = "127.0.0.2" })
 	require.Contains(t, cfg.DisplayString(), "[forward: 127.0.0.2]")
 }
 
 func TestDisplayString(t *testing.T) {
-	cfg := validConfig()
+	cfg := validConfig(t)
 	s := cfg.DisplayString()
 	assert.Contains(t, s, "web")
 	assert.Contains(t, s, ":80")
@@ -316,7 +293,7 @@ func TestDisplayString(t *testing.T) {
 // Regression: TCP handler with no listen after defaults should fail validation
 func TestTCPHandlerNoListenDefault(t *testing.T) {
 	cfg := Config{
-		StateDir: "/tmp/test",
+		State: fileState(t, "/tmp/test"),
 		Servers: map[string]ServerConfig{
 			"myapp": {
 				Handlers: []HandlerConfig{
@@ -362,7 +339,7 @@ func TestEmptyConfigValidation(t *testing.T) {
 // Regression: multiple servers sharing the same token
 func TestMultipleServersOneToken(t *testing.T) {
 	cfg := Config{
-		StateDir: "/tmp/test",
+		State: fileState(t, "/tmp/test"),
 		Tokens: map[string]TokenConfig{
 			"shared": {AuthKey: "tskey-shared"},
 		},

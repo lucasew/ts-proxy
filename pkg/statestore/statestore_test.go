@@ -11,56 +11,139 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/lucasew/ts-proxy/pkg/config"
 	statedb "github.com/lucasew/ts-proxy/pkg/statestore/db"
 	"tailscale.com/ipn"
 )
 
-func openArg(t *testing.T, raw, stateDir string) *Arg {
+func openState(t *testing.T, raw string) *State {
 	t.Helper()
-	var arg Arg
-	require.NoError(t, arg.Parse(raw))
-	require.NoError(t, arg.Open(t.Context(), stateDir))
-	t.Cleanup(func() { require.NoError(t, arg.Close()) })
-	return &arg
+	var state State
+	require.NoError(t, state.Parse(raw))
+	require.NoError(t, state.Open(t.Context()))
+	t.Cleanup(func() { require.NoError(t, state.Close()) })
+	return &state
 }
 
-func TestArgParseAndSet(t *testing.T) {
-	var arg Arg
-	require.False(t, arg.ArgSet())
-	require.NoError(t, arg.Parse("postgres://localhost/db"))
-	assert.False(t, arg.ArgSet(), "Parse must not mark the flag as set")
-	arg.MarkSet()
-	assert.True(t, arg.ArgSet())
-	assert.Equal(t, "postgres://localhost/db", arg.Raw())
+func TestStateParse(t *testing.T) {
+	tests := []struct {
+		name     string
+		raw      string
+		wantKind Kind
+		wantLoc  string
+		wantErr  bool
+	}{
+		{name: "empty is unset", raw: ""},
+		{name: "bare path", raw: "/tmp/state", wantKind: KindFile, wantLoc: "/tmp/state"},
+		{name: "file URL", raw: "file:/tmp/state", wantKind: KindFile, wantLoc: "/tmp/state"},
+		{name: "file URL with hostless slash", raw: "file:///tmp/state", wantKind: KindFile, wantLoc: "/tmp/state"},
+		{name: "postgres URL", raw: "postgres://user:pass@localhost/db", wantKind: KindPostgres, wantLoc: "postgres://user:pass@localhost/db"},
+		{name: "postgresql URL", raw: "postgresql://localhost/db", wantKind: KindPostgres, wantLoc: "postgresql://localhost/db"},
+		{name: "unknown scheme", raw: "mysql://localhost/db", wantErr: true},
+		{name: "empty file path", raw: "file:", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kind, loc, err := parseState(tt.raw)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.ErrorIs(t, err, ErrInvalidState)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantKind, kind)
+			assert.Equal(t, tt.wantLoc, loc)
+		})
+	}
 }
 
-func TestArgParseRejectsUnknownScheme(t *testing.T) {
-	var arg Arg
-	require.ErrorIs(t, arg.Parse("redis://localhost/0"), config.ErrStateStore)
+func TestStateParseAndSet(t *testing.T) {
+	var state State
+	require.False(t, state.ArgSet())
+	require.False(t, state.IsSet())
+	require.NoError(t, state.Parse("postgres://localhost/db"))
+	assert.False(t, state.ArgSet(), "Parse must not mark the flag as set")
+	assert.True(t, state.IsSet())
+	state.MarkSet()
+	assert.True(t, state.ArgSet())
+	assert.Equal(t, "postgres://localhost/db", state.Raw())
+	assert.Equal(t, "postgres://localhost/db", state.String())
 }
 
-func TestArgParseRejectsEmptyFilePath(t *testing.T) {
-	var arg Arg
-	require.ErrorIs(t, arg.Parse("file:"), config.ErrStateStore)
+func TestStateParseRejectsUnknownScheme(t *testing.T) {
+	var state State
+	require.ErrorIs(t, state.Parse("redis://localhost/0"), ErrInvalidState)
 }
 
-func TestArgOpenRejectsEmptyPath(t *testing.T) {
-	var arg Arg
-	require.NoError(t, arg.Parse(""))
-	require.Error(t, arg.Open(t.Context(), ""))
+func TestStateParseRejectsEmptyFilePath(t *testing.T) {
+	var state State
+	require.ErrorIs(t, state.Parse("file:"), ErrInvalidState)
 }
 
-func TestArgOpenTwiceFails(t *testing.T) {
+func TestStateValidate(t *testing.T) {
+	var unset State
+	require.ErrorIs(t, unset.Validate(), ErrStateRequired)
+
+	var valid State
+	require.NoError(t, valid.Parse("/tmp/state"))
+	require.NoError(t, valid.Validate())
+}
+
+func TestStateOpenRequiresValue(t *testing.T) {
+	var state State
+	require.NoError(t, state.Parse(""))
+	require.ErrorIs(t, state.Open(t.Context()), ErrStateRequired)
+}
+
+func TestStateOpenTwiceFails(t *testing.T) {
 	root := t.TempDir()
-	arg := openArg(t, "file:"+root, root)
-	require.Error(t, arg.Open(t.Context(), root))
+	state := openState(t, "file:"+root)
+	require.Error(t, state.Open(t.Context()))
+}
+
+func TestStateStoreBeforeOpen(t *testing.T) {
+	var state State
+	require.NoError(t, state.Parse("/tmp/state"))
+	_, err := state.Store("web")
+	require.ErrorIs(t, err, ErrStateNotOpen)
+	require.Nil(t, state.Value())
+}
+
+func TestStateTextRoundTrip(t *testing.T) {
+	var bare State
+	require.NoError(t, bare.UnmarshalText([]byte("/tmp/state")))
+	text, err := bare.MarshalText()
+	require.NoError(t, err)
+	assert.Equal(t, "file:/tmp/state", string(text))
+
+	var pg State
+	require.NoError(t, pg.UnmarshalText([]byte("postgres://localhost/db")))
+	text, err = pg.MarshalText()
+	require.NoError(t, err)
+	assert.Equal(t, "postgres://localhost/db", string(text))
+
+	var unset State
+	text, err = unset.MarshalText()
+	require.NoError(t, err)
+	assert.Empty(t, text)
+}
+
+func TestStateDirFile(t *testing.T) {
+	state := openState(t, "file:/var/lib/ts-proxy")
+	assert.Equal(t, "/var/lib/ts-proxy/web", state.Dir("web"))
+}
+
+func TestStateDirPostgres(t *testing.T) {
+	var state State
+	require.NoError(t, state.Parse("postgres://localhost/db"))
+	dir := state.Dir("web")
+	assert.Equal(t, "web", filepath.Base(dir))
+	assert.Contains(t, dir, "ts-proxy")
 }
 
 func TestFileBackendRoundTrip(t *testing.T) {
 	root := t.TempDir()
-	arg := openArg(t, "file:"+root, root)
-	store, err := arg.Value()("web")
+	state := openState(t, "file:"+root)
+	store, err := state.Store("web")
 	require.NoError(t, err)
 
 	_, err = store.ReadState(ipn.StateKey("missing"))
@@ -75,9 +158,9 @@ func TestFileBackendRoundTrip(t *testing.T) {
 	_, err = os.Stat(path)
 	require.NoError(t, err)
 
-	// A second arg over the same directory reads the persisted value.
-	again := openArg(t, "file:"+root, root)
-	store, err = again.Value()("web")
+	// A second state over the same directory reads the persisted value.
+	again := openState(t, "file:"+root)
+	store, err = again.Store("web")
 	require.NoError(t, err)
 	value, err = store.ReadState(ipn.StateKey("profile"))
 	require.NoError(t, err)
@@ -88,15 +171,13 @@ func TestFileBackendRoundTrip(t *testing.T) {
 	require.ErrorIs(t, err, ipn.ErrStateNotExist)
 }
 
-func TestArgValueNamespacesByKey(t *testing.T) {
+func TestStateNamespacesByKey(t *testing.T) {
 	root := t.TempDir()
-	arg := openArg(t, "", root)
-	store := arg.Value()
-	require.NotNil(t, store)
+	state := openState(t, "file:"+root)
 
-	web, err := store("web")
+	web, err := state.Store("web")
 	require.NoError(t, err)
-	api, err := store("api")
+	api, err := state.Store("api")
 	require.NoError(t, err)
 
 	require.NoError(t, web.WriteState(ipn.StateKey("profile"), []byte("web-value")))

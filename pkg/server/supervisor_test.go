@@ -9,19 +9,27 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lucasew/ts-proxy/pkg/config"
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 	"github.com/lucasew/ts-proxy/pkg/status"
 )
 
 func newTestSupervisor(t *testing.T, cfg *config.Config) *Supervisor {
 	t.Helper()
-	sup := NewSupervisor(cfg, nil)
+	sup := NewSupervisor(cfg)
 	t.Cleanup(sup.CloseAll)
 	return sup
 }
 
+func fileState(t *testing.T, path string) statestore.State {
+	t.Helper()
+	var state statestore.State
+	require.NoError(t, state.Parse(path))
+	return state
+}
+
 func TestNewSupervisorResolvesTokensAndStateDir(t *testing.T) {
 	cfg := &config.Config{
-		StateDir: "/var/lib/ts-proxy",
+		State: fileState(t, "/var/lib/ts-proxy"),
 		Tokens: map[string]config.TokenConfig{
 			"prod": {AuthKey: "tskey-test"},
 		},
@@ -56,7 +64,6 @@ func TestNewSupervisorResolvesTokensAndStateDir(t *testing.T) {
 
 func TestNewSupervisorPassesForward(t *testing.T) {
 	cfg := &config.Config{
-		StateDir: "/var/lib/ts-proxy",
 		Servers: map[string]config.ServerConfig{
 			"gremio": {
 				Hostname: "gremio",
@@ -73,7 +80,6 @@ func TestNewSupervisorPassesForward(t *testing.T) {
 
 func TestSnapshotHealthFollowsRunningState(t *testing.T) {
 	cfg := &config.Config{
-		StateDir: "/var/lib/ts-proxy",
 		Servers: map[string]config.ServerConfig{
 			"web": {
 				Hostname: "my-web",
@@ -105,7 +111,6 @@ func TestSnapshotHealthFollowsRunningState(t *testing.T) {
 
 func TestDisplayAuthenticatedUsesFQDNFallback(t *testing.T) {
 	cfg := &config.Config{
-		StateDir: "/tmp/ts-proxy-test",
 		Servers: map[string]config.ServerConfig{
 			"web": {
 				Hostname: "my-web",

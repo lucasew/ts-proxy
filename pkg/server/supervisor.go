@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -27,10 +26,14 @@ type Supervisor struct {
 	bus     *event.Bus[struct{}]
 }
 
-// NewSupervisor creates a supervisor from a validated config. store is the
-// keyed factory shared by every server; nil keeps tsnet's default file store.
-func NewSupervisor(cfg *config.Config, store statestore.Store) *Supervisor {
+// NewSupervisor creates a supervisor from a validated config. Every server
+// shares cfg.State, which the caller opened before building the supervisor.
+func NewSupervisor(cfg *config.Config) *Supervisor {
 	bus := event.New[struct{}]()
+	var store statestore.Store
+	if cfg.State.IsSet() {
+		store = cfg.State.Store
+	}
 	var servers []*Server
 	for _, name := range cfg.ServerNames() {
 		scfg := cfg.Servers[name]
@@ -40,10 +43,9 @@ func NewSupervisor(cfg *config.Config, store statestore.Store) *Supervisor {
 				authKey = tok.AuthKey
 			}
 		}
-		stateDir := filepath.Join(cfg.StateDir, name)
 		srv := NewServer(name, Options{
 			Hostname: scfg.Hostname,
-			StateDir: stateDir,
+			StateDir: cfg.State.Dir(name),
 			AuthKey:  authKey,
 			Forward:  scfg.Forward,
 			Handlers: scfg.Handlers,
