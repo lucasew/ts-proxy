@@ -1,0 +1,25 @@
+{
+  "dependencies": [
+    {
+      "kind": "tool",
+      "ref": "github:golangci/golangci-lint",
+      "depName": "golangci/golangci-lint",
+      "currentValue": "v2.15.0",
+      "datasource": "github-releases"
+    },
+    {
+      "kind": "tool",
+      "ref": "github:rhysd/actionlint",
+      "depName": "rhysd/actionlint",
+      "currentValue": "v1.7.12",
+      "datasource": "github-releases"
+    },
+    {
+      "kind": "tool",
+      "ref": "mise:go:golang.org/x/vuln/cmd/govulncheck",
+      "depName": "",
+      "currentValue": "1.10.0",
+      "datasource": ""
+    }
+  ]
+}
