@@ -152,7 +152,7 @@ func TestHandleConnDialTimeout(t *testing.T) {
 
 	client, server := net.Pipe()
 	// Keep client open so the pipe stays valid for handleConn to close server.
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	start := time.Now()
 	done := make(chan struct{})
@@ -178,7 +178,7 @@ func TestHandleConnDialContextCancel(t *testing.T) {
 	h.dialTimeout = 10 * time.Second
 
 	client, server := net.Pipe()
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -208,7 +208,7 @@ func TestHandleConnProxiesBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	wait := nettest.AcceptPongOnce(ln)
 	defer wait()
@@ -258,7 +258,7 @@ func TestServeHalfCloseDeliversResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upstream listen: %v", err)
 	}
-	defer upLn.Close()
+	defer func() { _ = upLn.Close() }()
 
 	upDone := make(chan struct{})
 	go func() {
@@ -267,7 +267,7 @@ func TestServeHalfCloseDeliversResponse(t *testing.T) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		// Read until client CloseWrite (EOF), then reply.
 		req, err := io.ReadAll(c)
 		if err != nil {
@@ -295,7 +295,7 @@ func TestServeHalfCloseDeliversResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if _, err := client.Write([]byte("ping")); err != nil {
 		t.Fatalf("write: %v", err)
@@ -342,7 +342,7 @@ func TestServeClosesActiveConnsOnCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upstream listen: %v", err)
 	}
-	defer upLn.Close()
+	defer func() { _ = upLn.Close() }()
 
 	var upWg sync.WaitGroup
 	upDone := make(chan struct{})
@@ -356,7 +356,7 @@ func TestServeClosesActiveConnsOnCancel(t *testing.T) {
 			upWg.Add(1)
 			go func(c net.Conn) {
 				defer upWg.Done()
-				defer c.Close()
+				defer func() { _ = c.Close() }()
 				// Hold the connection open until the peer closes.
 				if _, err := io.Copy(io.Discard, c); err != nil {
 					return
@@ -379,7 +379,7 @@ func TestServeClosesActiveConnsOnCancel(t *testing.T) {
 		cancel()
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	// Nudge data so the proxy dials upstream and both directions are live.
 	if _, err := client.Write([]byte("x")); err != nil {
@@ -444,7 +444,7 @@ func TestServeDrainsSessionsBeforeReturn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upstream listen: %v", err)
 	}
-	defer upLn.Close()
+	defer func() { _ = upLn.Close() }()
 
 	// Upstream blocks in Copy until the proxy closes the connection.
 	upAccepted := make(chan struct{})
@@ -454,7 +454,7 @@ func TestServeDrainsSessionsBeforeReturn(t *testing.T) {
 			return
 		}
 		close(upAccepted)
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		if _, err := io.Copy(io.Discard, c); err != nil {
 			return
 		}
@@ -474,7 +474,7 @@ func TestServeDrainsSessionsBeforeReturn(t *testing.T) {
 		cancel()
 		t.Fatalf("dial proxy: %v", err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	if _, err := client.Write([]byte("x")); err != nil {
 		cancel()

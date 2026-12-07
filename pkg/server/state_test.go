@@ -72,17 +72,17 @@ func TestStateMachineInvalidTransitions(t *testing.T) {
 			// Get to the 'from' state
 			switch tt.from {
 			case StateStarting:
-				sm.Transition(StateStarting)
+				require.NoError(t, sm.Transition(StateStarting))
 			case StateRunning:
-				sm.Transition(StateStarting)
-				sm.Transition(StateRunning)
+				require.NoError(t, sm.Transition(StateStarting))
+				require.NoError(t, sm.Transition(StateRunning))
 			case StateFailed:
-				sm.Transition(StateStarting)
-				sm.Transition(StateFailed)
+				require.NoError(t, sm.Transition(StateStarting))
+				require.NoError(t, sm.Transition(StateFailed))
 			case StateStopped:
-				sm.Transition(StateStarting)
-				sm.Transition(StateRunning)
-				sm.Transition(StateStopped)
+				require.NoError(t, sm.Transition(StateStarting))
+				require.NoError(t, sm.Transition(StateRunning))
+				require.NoError(t, sm.Transition(StateStopped))
 			}
 
 			if sm.Current() != tt.from {

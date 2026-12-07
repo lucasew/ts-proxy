@@ -18,7 +18,7 @@ func AcceptPongOnce(ln net.Listener) (wait func()) {
 		if err != nil {
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		buf := make([]byte, 64)
 		n, err := c.Read(buf)
 		if err != nil && err != io.EOF {

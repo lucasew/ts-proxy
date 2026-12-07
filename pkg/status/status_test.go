@@ -117,7 +117,7 @@ func TestEventsFollowBus(t *testing.T) {
 	pr, pw := io.Pipe()
 	go func() {
 		h.ServeHTTP(&flushWriter{header: make(http.Header), w: pw}, httptest.NewRequest(http.MethodGet, "/events", nil).WithContext(ctx))
-		pw.Close()
+		_ = pw.Close()
 	}()
 	rd := bufio.NewReader(pr)
 	first := readEvent(t, rd)

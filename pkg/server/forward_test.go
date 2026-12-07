@@ -39,7 +39,7 @@ func TestFallbackTCPSplicesDestPort(t *testing.T) {
 		ln, err = net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	host, portStr, err := net.SplitHostPort(ln.Addr().String())
 	require.NoError(t, err)
