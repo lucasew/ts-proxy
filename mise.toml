@@ -1,6 +1,6 @@
 [tools]
 "github:lewtec/modot" = "0.20.4"
-go = "1.27.4"
+go = "1.27.5"
 goreleaser = "2.20.4"
 svu = "3.4.4"
 
