@@ -108,6 +108,43 @@ func TestHealthAndDash(t *testing.T) {
 	})
 }
 
+func TestHealthExposesCertificateFailure(t *testing.T) {
+	retryAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	h := status.NewHandler(func() []status.Server {
+		return []status.Server{{
+			Name:               "web",
+			State:              "running",
+			FQDN:               "web.example.ts.net",
+			Certificate:        "failed",
+			CertificateAt:      time.Now().Add(-time.Minute),
+			CertificateError:   "429 too many certificates",
+			CertificateRetryAt: retryAt,
+		}}
+	}, nil)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	require.Equal(t, http.StatusOK, rec.Code, "body %s", rec.Body)
+	var doc struct {
+		Servers []struct {
+			CertificateError   string    `json:"certificate_error"`
+			CertificateRetryAt time.Time `json:"certificate_retry_at"`
+		} `json:"servers"`
+	}
+	require.NoError(t, jsonv2.Unmarshal(rec.Body.Bytes(), &doc))
+	require.Len(t, doc.Servers, 1)
+	require.Equal(t, "429 too many certificates", doc.Servers[0].CertificateError)
+	require.True(t, retryAt.Equal(doc.Servers[0].CertificateRetryAt))
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	body := rec.Body.String()
+	for _, want := range []string{"Certificate error", "429 too many certificates", "Certificate retry"} {
+		assert.Contains(t, body, want)
+	}
+}
+
 func TestEventsFollowBus(t *testing.T) {
 	bus := event.New[struct{}]()
 	var state atomic.Value

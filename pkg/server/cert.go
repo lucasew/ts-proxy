@@ -6,9 +6,11 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"time"
 
 	"golang.org/x/sync/singleflight"
+	"tailscale.com/client/local"
 
 	"github.com/lucasew/ts-proxy/pkg/tsproxy"
 )
@@ -42,9 +44,11 @@ type certPair struct {
 // it carries answers handshakes directly, so a TLS connection never calls back
 // into tailscaled for a certificate.
 type certStatus struct {
-	state CertState
-	at    time.Time
-	pair  *certPair
+	state   CertState
+	at      time.Time
+	pair    *certPair
+	errMsg  string
+	retryAt time.Time
 }
 
 const (
@@ -68,6 +72,15 @@ const (
 func (s *Server) Certificate() (CertState, time.Time) {
 	if cur := s.cert.Load(); cur != nil {
 		return cur.state, cur.at
+	}
+	return "", time.Time{}
+}
+
+// CertificateFailure returns the last certificate fetch error and the CA's
+// retry time, if the last failure asked us to wait before issuing again.
+func (s *Server) CertificateFailure() (string, time.Time) {
+	if cur := s.cert.Load(); cur != nil {
+		return cur.errMsg, cur.retryAt
 	}
 	return "", time.Time{}
 }
@@ -138,15 +151,35 @@ func (s *Server) fetchCertificateOnce(ctx context.Context, issuer certPairer, do
 }
 
 // startCertFetch coalesces concurrent fetches for one domain, so the warm-up,
-// the hourly refresh, and any handshake share a single issuance.
+// the hourly refresh, and any handshake share a single issuance. While the CA's
+// retry window is open, no fetch starts: issuance would only be rejected again
+// and consumes a fresh attempt every handshake.
 func (s *Server) startCertFetch(ctx context.Context, issuer certPairer, domain string) <-chan singleflight.Result {
 	return s.certFlight.DoChan(domain, func() (any, error) {
+		if err := s.certRetryGate(); err != nil {
+			return nil, err
+		}
 		cert, err := s.fetchCertificate(ctx, issuer, domain)
 		if err != nil {
 			return nil, err
 		}
 		return cert, nil
 	})
+}
+
+// certRetryGate reports an error while the CA's retry window from the last
+// rate limit is still open.
+func (s *Server) certRetryGate() error {
+	cur := s.cert.Load()
+	if cur == nil || cur.retryAt.IsZero() {
+		return nil
+	}
+	wait := time.Until(cur.retryAt)
+	if wait <= 0 {
+		return nil
+	}
+	return fmt.Errorf("certificate issuance rate-limited until %s (in %s)",
+		cur.retryAt.UTC().Format(time.RFC3339), wait.Round(time.Second))
 }
 
 // fetchCertificate asks tailscaled for the node certificate with the ACME-style
@@ -162,17 +195,18 @@ func (s *Server) fetchCertificate(ctx context.Context, issuer certPairer, domain
 	defer cancel()
 	certPEM, keyPEM, err := issuer.CertPairWithValidity(ctx, domain, 0)
 	if err != nil {
-		s.reportCertificateFailure()
+		s.reportCertificateFailure(err)
 		return nil, err
 	}
 	pair, err := newCertPair(certPEM, keyPEM)
 	if err != nil {
-		s.reportCertificateFailure()
+		s.reportCertificateFailure(err)
 		return nil, err
 	}
 	if time.Now().Add(certExpiryMargin).After(pair.notAfter) {
-		s.reportCertificateFailure()
-		return nil, fmt.Errorf("certificate for %s expires at %s", domain, pair.notAfter.Format(time.RFC3339))
+		err := fmt.Errorf("certificate for %s expires at %s", domain, pair.notAfter.Format(time.RFC3339))
+		s.reportCertificateFailure(err)
+		return nil, err
 	}
 	s.setCertificate(CertReady, pair)
 	return pair.cert, nil
@@ -180,10 +214,55 @@ func (s *Server) fetchCertificate(ctx context.Context, issuer certPairer, domain
 
 // reportCertificateFailure surfaces a failed fetch only when no usable pair is
 // left, so the status page keeps saying ready while a cached pair still serves.
-func (s *Server) reportCertificateFailure() {
-	if s.cachedCertificate() == nil {
-		s.setCertificate(CertFailed, nil)
+// The error text is kept for the status page, and a rate-limit retry time is
+// remembered so later fetches wait instead of asking the CA again.
+func (s *Server) reportCertificateFailure(err error) {
+	if s.cachedCertificate() != nil {
+		return
 	}
+	next := certStatus{
+		state:   CertFailed,
+		at:      time.Now(),
+		errMsg:  err.Error(),
+		retryAt: retryAtFromError(err),
+	}
+	if cur := s.cert.Load(); cur != nil {
+		next.pair = cur.pair
+	}
+	s.cert.Store(&next)
+	s.publishStatus()
+}
+
+// rateLimitRetryAfter reads the Retry-After the local API preserved from the
+// CA's ACME rate-limit response. Tests override it to simulate a header.
+var rateLimitRetryAfter = local.RateLimitRetryAfter
+
+// retryAfterPattern matches the "retry after 2026-12-13 13:38:16 UTC" text
+// Let's Encrypt puts in its rate-limit message. The local API does not always
+// keep a parseable Retry-After header, so the message is the fallback.
+var retryAfterPattern = regexp.MustCompile(`retry after (\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?: [A-Za-z]{2,5})?)`)
+
+// retryAtFromError returns the time before which issuance should not be
+// retried, or the zero time when err did not ask for a wait.
+func retryAtFromError(err error) time.Time {
+	if wait, ok := rateLimitRetryAfter(err); ok && wait > 0 {
+		return time.Now().Add(wait)
+	}
+	m := retryAfterPattern.FindStringSubmatch(err.Error())
+	if m == nil {
+		return time.Time{}
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05 MST",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05",
+	} {
+		if at, err := time.Parse(layout, m[1]); err == nil {
+			return at
+		}
+	}
+	return time.Time{}
 }
 
 // newCertPair parses the PEM pair tailscaled returns and reads its expiry.

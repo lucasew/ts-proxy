@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -141,6 +142,78 @@ func TestFailedRefreshKeepsServingPair(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, CertReady, mustCertState(t, srv), "a failed refresh keeps the previous result")
 	require.NotNil(t, srv.cachedCertificate())
+}
+
+func rateLimitError(at time.Time) error {
+	return fmt.Errorf("429 urn:ietf:params:acme:error:rateLimited: too many certificates (5) already issued for this exact set of identifiers in the last 168h0m0s, retry after %s: see https://letsencrypt.org/docs/rate-limits/",
+		at.UTC().Format("2006-01-02 15:04:05 MST"))
+}
+
+func TestRateLimitFailureReportsErrorAndRetry(t *testing.T) {
+	const domain = "web.example.ts.net"
+	retryAt := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	srv := NewServer("web", Options{Hostname: "web"})
+	srv.warmCertificate(t.Context(), &fakeCertPairer{err: rateLimitError(retryAt)}, domain)
+
+	require.Equal(t, CertFailed, mustCertState(t, srv))
+	msg, at := srv.CertificateFailure()
+	require.Contains(t, msg, "too many certificates")
+	require.True(t, retryAt.Equal(at), "retry at %s, want %s", at, retryAt)
+}
+
+func TestRateLimitGateSkipsIssuance(t *testing.T) {
+	const domain = "web.example.ts.net"
+	issuer := &fakeCertPairer{err: rateLimitError(time.Now().Add(time.Hour))}
+	srv := NewServer("web", Options{Hostname: "web"})
+	srv.warmCertificate(t.Context(), issuer, domain)
+	require.Equal(t, 1, issuer.calls)
+
+	_, err := srv.handshakeCertificate(t.Context(), issuer, domain)
+	require.ErrorContains(t, err, "rate-limited")
+	require.Equal(t, 1, issuer.calls, "a handshake must not retry while the window is open")
+
+	_, err = srv.fetchCertificateOnce(t.Context(), issuer, domain)
+	require.ErrorContains(t, err, "rate-limited")
+	require.Equal(t, 1, issuer.calls, "a refresh must not retry while the window is open")
+}
+
+func TestExpiredRetryWindowAllowsFetch(t *testing.T) {
+	const domain = "web.example.ts.net"
+	issuer := &fakeCertPairer{err: rateLimitError(time.Now().Add(-time.Minute))}
+	srv := NewServer("web", Options{Hostname: "web"})
+	srv.warmCertificate(t.Context(), issuer, domain)
+	require.Equal(t, 1, issuer.calls)
+	require.Equal(t, CertFailed, mustCertState(t, srv))
+
+	valid := newFakePairer(t, domain)
+	cert, err := srv.fetchCertificateOnce(t.Context(), valid, domain)
+	require.NoError(t, err)
+	require.NotNil(t, cert)
+	require.Equal(t, 1, valid.calls)
+	require.Equal(t, CertReady, mustCertState(t, srv))
+
+	msg, at := srv.CertificateFailure()
+	require.Empty(t, msg)
+	require.True(t, at.IsZero())
+}
+
+func TestRetryAtFromHeader(t *testing.T) {
+	prev := rateLimitRetryAfter
+	t.Cleanup(func() { rateLimitRetryAfter = prev })
+	rateLimitRetryAfter = func(error) (time.Duration, bool) { return 90 * time.Minute, true }
+
+	got := retryAtFromError(errors.New("429 Too Many Requests"))
+	require.WithinDuration(t, time.Now().Add(90*time.Minute), got, time.Minute)
+}
+
+func TestRetryAtFallsBackToMessage(t *testing.T) {
+	prev := rateLimitRetryAfter
+	t.Cleanup(func() { rateLimitRetryAfter = prev })
+	rateLimitRetryAfter = func(error) (time.Duration, bool) { return 0, true }
+
+	at := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
+	got := retryAtFromError(rateLimitError(at))
+	require.True(t, at.Equal(got), "retry at %s, want %s", got, at)
 }
 
 func TestTLSListenerServesCachedPair(t *testing.T) {
