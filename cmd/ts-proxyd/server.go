@@ -8,6 +8,7 @@ import (
 
 	"github.com/lewtec/lewkit/x/cmd"
 	"github.com/lucasew/ts-proxy/pkg/server"
+	"github.com/lucasew/ts-proxy/pkg/statestore"
 )
 
 type serverCmd struct {
@@ -34,6 +35,15 @@ func (c *serverCmd) Run(ctx context.Context) error {
 	fmt.Fprint(os.Stderr, "Configured servers:\n")
 	fmt.Fprint(os.Stderr, cfg.DisplayString())
 	fmt.Fprintln(os.Stderr)
+
+	// The postgres backend stores node state remotely but keeps runtime files
+	// in an ephemeral directory. Asking tsnet to keep certificates in the
+	// state store keeps them next to the node state across restarts.
+	if cfg.State.Kind() == statestore.KindPostgres {
+		if err := server.EnableStateStoreCerts(); err != nil {
+			return fmt.Errorf("enable state store certificates: %w", err)
+		}
+	}
 
 	if err := cfg.State.Open(ctx); err != nil {
 		return fmt.Errorf("open state: %w", err)

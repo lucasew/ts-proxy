@@ -69,6 +69,19 @@ func TestStateParseAndSet(t *testing.T) {
 	assert.Equal(t, "postgres://localhost/db", state.String())
 }
 
+func TestStateKind(t *testing.T) {
+	var unset State
+	assert.Equal(t, Kind(""), unset.Kind())
+
+	var file State
+	require.NoError(t, file.Parse("/tmp/state"))
+	assert.Equal(t, KindFile, file.Kind())
+
+	var pg State
+	require.NoError(t, pg.Parse("postgres://localhost/db"))
+	assert.Equal(t, KindPostgres, pg.Kind())
+}
+
 func TestStateParseRejectsUnknownScheme(t *testing.T) {
 	var state State
 	require.ErrorIs(t, state.Parse("redis://localhost/0"), ErrInvalidState)
