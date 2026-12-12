@@ -123,7 +123,7 @@ func TestSnapshotCarriesCertificateState(t *testing.T) {
 	require.Empty(t, snap[0].Certificate, "no TLS handler, no certificate")
 	require.True(t, snap[0].CertificateAt.IsZero())
 
-	srv.setCertificate(CertPending)
+	srv.setCertificate(CertPending, nil)
 	snap = sup.Snapshot()
 	require.Equal(t, string(CertPending), snap[0].Certificate)
 	require.False(t, snap[0].CertificateAt.IsZero())
