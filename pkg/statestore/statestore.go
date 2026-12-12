@@ -91,6 +91,9 @@ func (s State) String() string {
 // Raw is the value passed to Parse.
 func (s *State) Raw() string { return s.raw }
 
+// Kind returns the selected backend kind. It is empty when state is unset.
+func (s State) Kind() Kind { return s.kind }
+
 // IsSet reports whether a state value was supplied.
 func (s *State) IsSet() bool { return s.raw != "" }
 

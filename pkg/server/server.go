@@ -35,8 +35,32 @@ type Options struct {
 	Forward  string
 	Handlers []config.HandlerConfig
 	// Store returns the persisted tsnet state for a server key. Nil keeps
-	// tsnet's default file store at StateDir/tailscaled.state.
+	// tsnet's default file store at StateDir/tailscaled.state. When set, tsnet
+	// also keeps the TLS certificate and its ACME account key in this store
+	// (see EnableStateStoreCerts).
 	Store statestore.Store
+}
+
+// EnableStateStoreCerts makes tsnet keep the TLS certificate and its ACME
+// account key in the configured Store instead of StateDir/certs.
+//
+// tsnet only takes that path when it detects Kubernetes, and the hostinfo
+// package caches the environment type on first use, so this MUST run before
+// any server starts. It is meant for the postgres backend, whose StateDir is
+// ephemeral; the file backend keeps its persistent directory and does not need
+// it. Side effect: the node reports Hostinfo.Env as "k8s".
+func EnableStateStoreCerts() error {
+	if os.Getenv("KUBERNETES_SERVICE_HOST") == "" {
+		if err := os.Setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1"); err != nil {
+			return err
+		}
+	}
+	if os.Getenv("KUBERNETES_SERVICE_PORT") == "" {
+		if err := os.Setenv("KUBERNETES_SERVICE_PORT", "443"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Server manages a single Tailscale node and its handlers.
@@ -159,6 +183,7 @@ func (s *Server) Start(ctx context.Context) error {
 		Hostname: s.opts.Hostname,
 		Dir:      s.opts.StateDir,
 		Store:    state,
+		Logf:     s.tsnetLogf,
 	}
 	if s.opts.AuthKey != "" {
 		ts.AuthKey = s.opts.AuthKey
@@ -209,6 +234,24 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	g, gCtx := errgroup.WithContext(ctx)
 
+	// TLS handlers wait until the node certificate is cached. Issuing from the
+	// handshake path would race the HTTP read header timeout (and a restart
+	// would reissue every certificate), so warm before accepting connections.
+	var certReady <-chan struct{}
+	if s.needsTLS() {
+		ready := make(chan struct{})
+		certReady = ready
+		g.Go(func() error {
+			defer close(ready)
+			s.warmCertificate(gCtx, lc, fqdn)
+			return nil
+		})
+		// ts-proxy uses tsnet ListenTLS directly, so tsnet's Serve cert
+		// refresh loop never runs. Poke the certificate ourselves so a
+		// renewal happens even when the node sees no inbound TLS traffic.
+		g.Go(func() error { return s.maintainCertificate(gCtx, lc, fqdn) })
+	}
+
 	if s.opts.Forward != "" {
 		fwd := handler.NewTCP("tcp", s.opts.Forward)
 		unreg := ts.RegisterFallbackTCPHandler(forwardFallback{
@@ -226,6 +269,14 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	for _, hc := range s.opts.Handlers {
 		g.Go(func() error {
+			if certReady != nil && (hc.TLS || hc.Funnel) {
+				select {
+				case <-certReady:
+				case <-gCtx.Done():
+					return nil
+				}
+			}
+
 			h, err := s.createHandler(hc, fqdn, whoIs)
 			if err != nil {
 				return fmt.Errorf("create handler %s %s: %w", hc.Type, hc.Listen, err)
@@ -289,6 +340,81 @@ func (s *Server) Close() error {
 		return nil
 	}
 	return ts.Close()
+}
+
+// tsnetLogf routes tsnet's verbose backend logs (including certificate
+// issuance) to slog, so `-v` shows them instead of discarding them.
+func (s *Server) tsnetLogf(format string, args ...any) {
+	slog.Debug(fmt.Sprintf(format, args...), "server", s.name, "component", "tsnet")
+}
+
+// needsTLS reports whether any handler terminates TLS.
+func (s *Server) needsTLS() bool {
+	for _, hc := range s.opts.Handlers {
+		if hc.TLS || hc.Funnel {
+			return true
+		}
+	}
+	return false
+}
+
+// certPairer is the part of *local.Client used to warm a TLS certificate.
+type certPairer interface {
+	CertPairWithValidity(ctx context.Context, domain string, minValidity time.Duration) (certPEM, keyPEM []byte, err error)
+}
+
+// certWarmTimeout bounds the startup certificate fetch. Issuance can wait for
+// DNS propagation, which is slower than the HTTP read header timeout.
+const certWarmTimeout = 5 * time.Minute
+
+// warmCertificate fills the node certificate cache before handlers accept
+// connections. A failure is logged but does not stop serving: a later
+// handshake can still retry issuance.
+func (s *Server) warmCertificate(ctx context.Context, issuer certPairer, domain string) {
+	start := time.Now()
+	slog.Info("warming TLS certificate", "server", s.name, "domain", domain)
+	if err := s.fetchCertificate(ctx, issuer, domain); err != nil {
+		tsproxy.ReportError(err, "context", "warm TLS certificate", "server", s.name, "domain", domain)
+		return
+	}
+	slog.Info("TLS certificate ready",
+		"server", s.name,
+		"domain", domain,
+		"took", time.Since(start).Round(time.Millisecond),
+	)
+}
+
+// fetchCertificate asks tsnet for the node certificate with the ACME-style
+// minimum validity of zero. If the cached certificate is still valid, tsnet
+// returns it and starts an asynchronous renewal when one is due; if it has
+// expired, tsnet renews synchronously under the timeout.
+func (s *Server) fetchCertificate(ctx context.Context, issuer certPairer, domain string) error {
+	ctx, cancel := context.WithTimeout(ctx, certWarmTimeout)
+	defer cancel()
+	_, _, err := issuer.CertPairWithValidity(ctx, domain, 0)
+	return err
+}
+
+// certRefreshInterval matches tsnet's Serve refresh loop. ts-proxy uses
+// ListenTLS, so that loop never starts and this one pokes the certificate so
+// an idle node still renews before expiry.
+const certRefreshInterval = time.Hour
+
+// maintainCertificate keeps the certificate fresh for as long as the server
+// runs.
+func (s *Server) maintainCertificate(ctx context.Context, issuer certPairer, domain string) error {
+	refresh := time.NewTicker(certRefreshInterval)
+	defer refresh.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-refresh.C:
+			if err := s.fetchCertificate(ctx, issuer, domain); err != nil {
+				tsproxy.ReportError(err, "context", "refresh TLS certificate", "server", s.name, "domain", domain)
+			}
+		}
+	}
 }
 
 // openStateStore builds the persisted state for this server. A nil store
