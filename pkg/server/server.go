@@ -16,6 +16,7 @@ import (
 	"github.com/lucasew/ts-proxy/pkg/statestore"
 	"github.com/lucasew/ts-proxy/pkg/tsproxy"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
@@ -71,6 +72,10 @@ type Server struct {
 	ts      currentTS
 	bus     *event.Bus[struct{}]
 	authURL atomic.Pointer[string]
+	// certFlight coalesces certificate fetches for this node's domain.
+	certFlight singleflight.Group
+	// cert is the last certificate fetch result shown on the status page.
+	cert atomic.Pointer[certStatus]
 }
 
 // NewServer creates a server from options.
@@ -126,6 +131,21 @@ func (s *Server) AuthURL() string {
 		return *cur
 	}
 	return ""
+}
+
+// Certificate returns the node certificate lifecycle and when it last changed.
+// The state is empty for a server that never tried a TLS certificate.
+func (s *Server) Certificate() (CertState, time.Time) {
+	if cur := s.cert.Load(); cur != nil {
+		return cur.state, cur.at
+	}
+	return "", time.Time{}
+}
+
+// setCertificate records a fetch result and wakes the status stream.
+func (s *Server) setCertificate(state CertState) {
+	s.cert.Store(&certStatus{state: state, at: time.Now()})
+	s.publishStatus()
 }
 
 func (s *Server) setAuthURL(url string) {
@@ -234,15 +254,12 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	g, gCtx := errgroup.WithContext(ctx)
 
-	// TLS handlers wait until the node certificate is cached. Issuing from the
-	// handshake path would race the HTTP read header timeout (and a restart
-	// would reissue every certificate), so warm before accepting connections.
-	var certReady <-chan struct{}
+	// Warm the certificate in the background so a slow ACME order does not
+	// delay binding. A handshake that arrives first waits inside tsnet, which
+	// serialises issuance per domain, so the listener stays up and later
+	// handshakes reuse the result.
 	if s.needsTLS() {
-		ready := make(chan struct{})
-		certReady = ready
 		g.Go(func() error {
-			defer close(ready)
 			s.warmCertificate(gCtx, lc, fqdn)
 			return nil
 		})
@@ -269,14 +286,6 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	for _, hc := range s.opts.Handlers {
 		g.Go(func() error {
-			if certReady != nil && (hc.TLS || hc.Funnel) {
-				select {
-				case <-certReady:
-				case <-gCtx.Done():
-					return nil
-				}
-			}
-
 			h, err := s.createHandler(hc, fqdn, whoIs)
 			if err != nil {
 				return fmt.Errorf("create handler %s %s: %w", hc.Type, hc.Listen, err)
@@ -363,25 +372,57 @@ type certPairer interface {
 	CertPairWithValidity(ctx context.Context, domain string, minValidity time.Duration) (certPEM, keyPEM []byte, err error)
 }
 
-// certWarmTimeout bounds the startup certificate fetch. Issuance can wait for
+// CertState is the node certificate lifecycle reported on the status page.
+type CertState string
+
+const (
+	// CertPending means a fetch is in flight.
+	CertPending CertState = "pending"
+	// CertReady means the last fetch returned a certificate.
+	CertReady CertState = "ready"
+	// CertFailed means the last warm-up failed. A TLS handshake may still
+	// retry issuance, so this is a hint, not a hard failure.
+	CertFailed CertState = "failed"
+)
+
+// certStatus is the last certificate fetch result. It is stored behind a
+// pointer so the status page can read it without locking.
+type certStatus struct {
+	state CertState
+	at    time.Time
+}
+
+// certWarmTimeout bounds a background certificate fetch. Issuance can wait for
 // DNS propagation, which is slower than the HTTP read header timeout.
 const certWarmTimeout = 5 * time.Minute
 
-// warmCertificate fills the node certificate cache before handlers accept
-// connections. A failure is logged but does not stop serving: a later
-// handshake can still retry issuance.
+// warmCertificate fills the node certificate cache in the background, so
+// listeners can bind before issuance finishes. A failure is logged but does
+// not stop serving: a later handshake can still retry issuance.
 func (s *Server) warmCertificate(ctx context.Context, issuer certPairer, domain string) {
 	start := time.Now()
+	s.setCertificate(CertPending)
 	slog.Info("warming TLS certificate", "server", s.name, "domain", domain)
-	if err := s.fetchCertificate(ctx, issuer, domain); err != nil {
+	if err := s.fetchCertificateOnce(ctx, issuer, domain); err != nil {
+		s.setCertificate(CertFailed)
 		tsproxy.ReportError(err, "context", "warm TLS certificate", "server", s.name, "domain", domain)
 		return
 	}
+	s.setCertificate(CertReady)
 	slog.Info("TLS certificate ready",
 		"server", s.name,
 		"domain", domain,
 		"took", time.Since(start).Round(time.Millisecond),
 	)
+}
+
+// fetchCertificateOnce coalesces concurrent fetches for the same domain, so a
+// warm-up and a refresh share one call instead of issuing twice.
+func (s *Server) fetchCertificateOnce(ctx context.Context, issuer certPairer, domain string) error {
+	_, err, _ := s.certFlight.Do(domain, func() (any, error) {
+		return nil, s.fetchCertificate(ctx, issuer, domain)
+	})
+	return err
 }
 
 // fetchCertificate asks tsnet for the node certificate with the ACME-style
@@ -410,9 +451,13 @@ func (s *Server) maintainCertificate(ctx context.Context, issuer certPairer, dom
 		case <-ctx.Done():
 			return nil
 		case <-refresh.C:
-			if err := s.fetchCertificate(ctx, issuer, domain); err != nil {
+			if err := s.fetchCertificateOnce(ctx, issuer, domain); err != nil {
+				// Keep the previous state: the cached certificate may still
+				// serve, and the next tick retries.
 				tsproxy.ReportError(err, "context", "refresh TLS certificate", "server", s.name, "domain", domain)
+				continue
 			}
+			s.setCertificate(CertReady)
 		}
 	}
 }

@@ -17,14 +17,15 @@ It can be a folder (one subdirectory per server slug) or a postgres database.
 There is no default, so a config with servers sets `state`. Subsequent starts
 normally require no interaction.
 
-TLS handlers fetch the node certificate before they start listening, so the
-first HTTPS request does not wait for Let's Encrypt. While running, ts-proxy
-refreshes it hourly, so renewal does not depend on incoming traffic. With the
-postgres backend, ts-proxy asks tsnet to keep the certificate and its ACME
-account key in the same state database as the node, so a redeploy or a move to
-another machine reuses them instead of requesting a new certificate. tsnet
-only does that when it detects Kubernetes, so ts-proxy advertises that
-environment before starting the nodes.
+TLS handlers bind immediately. The node certificate warms in the background as
+soon as the node is up, and concurrent fetches share the same in-flight order,
+so a slow Let's Encrypt issuance does not delay listening. While running,
+ts-proxy refreshes the certificate hourly, so renewal does not depend on
+incoming traffic. With the postgres backend, ts-proxy asks tsnet to keep the
+certificate and its ACME account key in the same state database as the node, so
+a redeploy or a move to another machine reuses them instead of requesting a new
+certificate. tsnet only does that when it detects Kubernetes, so ts-proxy
+advertises that environment before starting the nodes.
 
 As the [main build of Tailscale](https://tailscale.com/s/serve-headers), you
 can get information about the user accessing the service using the following
@@ -84,7 +85,7 @@ Global flags (available to all commands):
 
 `ts-proxyd server` binds `status_listen` before it starts any Tailscale node. `--dry-run` does not bind it.
 
-Open `http://127.0.0.1:8090/` for a page that lists each server. The page shows the lifecycle state (`init`, `starting`, `authenticating`, `running`, `failed`, `stopped`), the hostname, `forward` when set, and each handler. Handler rows include a TCP dial result: `up`, `down`, or `unchecked` (UDP). The page is a [templ](https://templ.guide) component. It loads [Sakura CSS](https://github.com/oxalorg/sakura) with `sakuracss.Load`. Each state and each availability has an icon beside the word.
+Open `http://127.0.0.1:8090/` for a page that lists each server. The page shows the lifecycle state (`init`, `starting`, `authenticating`, `running`, `failed`, `stopped`), the hostname, `forward` when set, and each handler. Handler rows include a TCP dial result: `up`, `down`, or `unchecked` (UDP). A server with a TLS or Funnel handler also shows the node certificate: `pending` while the background fetch runs, `ready` after it succeeds, and `failed` when it fails, with how long ago that result changed. The page is a [templ](https://templ.guide) component. It loads [Sakura CSS](https://github.com/oxalorg/sakura) with `sakuracss.Load`. Each state, certificate, and availability has an icon beside the word.
 
 The page keeps a server-sent stream at `/events`. The stream pushes a lifecycle change at once. The stream checks handler availability every 5 seconds.
 

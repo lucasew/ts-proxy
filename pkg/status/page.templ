@@ -1,6 +1,10 @@
 package status
 
-import "github.com/lewtec/lewkit/x/http/asset/sakuracss"
+import (
+	"time"
+
+	"github.com/lewtec/lewkit/x/http/asset/sakuracss"
+)
 
 templ Dash(ok bool, servers []Server) {
 	<!DOCTYPE html>
@@ -43,6 +47,16 @@ templ DashBody(ok bool, servers []Server) {
 			</dd>
 			<dt>Hostname</dt>
 			<dd>{ srv.FQDN }</dd>
+			if srv.Certificate != "" {
+				<dt>Certificate</dt>
+				<dd>
+					@icon(srv.Certificate)
+					{ srv.Certificate }
+					if !srv.CertificateAt.IsZero() && srv.Certificate != CertificatePending {
+						{ " (" + ageOf(srv.CertificateAt, time.Now()) + " ago)" }
+					}
+				</dd>
+			}
 			if srv.Forward != "" {
 				<dt>Forward</dt>
 				<dd>{ srv.Forward }</dd>
