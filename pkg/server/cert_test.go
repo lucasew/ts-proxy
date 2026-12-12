@@ -2,7 +2,16 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -11,17 +20,49 @@ import (
 )
 
 type fakeCertPairer struct {
-	domain string
-	err    error
+	domain  string
+	err     error
+	calls   int
+	certPEM []byte
+	keyPEM  []byte
 }
 
 func (f *fakeCertPairer) CertPairWithValidity(_ context.Context, domain string, _ time.Duration) ([]byte, []byte, error) {
 	f.domain = domain
-	return []byte("cert"), []byte("key"), f.err
+	f.calls++
+	return f.certPEM, f.keyPEM, f.err
+}
+
+// testCertPair builds a self-signed PEM pair for domain that expires after
+// valid. A negative valid produces an already expired pair.
+func testCertPair(t *testing.T, domain string, valid time.Duration) (certPEM, keyPEM []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: domain},
+		DNSNames:     []string{domain},
+		NotBefore:    time.Now().Add(-2 * time.Hour),
+		NotAfter:     time.Now().Add(valid),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+}
+
+// newFakePairer returns a pairer that hands out a valid self-signed pair.
+func newFakePairer(t *testing.T, domain string) *fakeCertPairer {
+	t.Helper()
+	certPEM, keyPEM := testCertPair(t, domain, time.Hour)
+	return &fakeCertPairer{certPEM: certPEM, keyPEM: keyPEM}
 }
 
 func TestWarmCertificateUsesNodeDomain(t *testing.T) {
-	issuer := new(fakeCertPairer)
+	issuer := newFakePairer(t, "web.example.ts.net")
 	srv := NewServer("web", Options{Hostname: "web"})
 	srv.warmCertificate(t.Context(), issuer, "web.example.ts.net")
 	require.Equal(t, "web.example.ts.net", issuer.domain)
@@ -40,7 +81,7 @@ func TestWarmCertificateReportsState(t *testing.T) {
 	require.Equal(t, CertState(""), state, "no fetch yet")
 	require.True(t, at.IsZero())
 
-	srv.warmCertificate(t.Context(), new(fakeCertPairer), "web.example.ts.net")
+	srv.warmCertificate(t.Context(), newFakePairer(t, "web.example.ts.net"), "web.example.ts.net")
 	state, at = srv.Certificate()
 	require.Equal(t, CertReady, state)
 	require.False(t, at.IsZero())
@@ -49,6 +90,95 @@ func TestWarmCertificateReportsState(t *testing.T) {
 	failing.warmCertificate(t.Context(), &fakeCertPairer{err: errors.New("acme unavailable")}, "api.example.ts.net")
 	state, _ = failing.Certificate()
 	require.Equal(t, CertFailed, state)
+}
+
+func TestHandshakeReusesCachedPair(t *testing.T) {
+	const domain = "web.example.ts.net"
+	issuer := newFakePairer(t, domain)
+	srv := NewServer("web", Options{Hostname: "web"})
+	srv.warmCertificate(t.Context(), issuer, domain)
+	require.Equal(t, 1, issuer.calls)
+
+	cert, err := srv.handshakeCertificate(t.Context(), issuer, domain)
+	require.NoError(t, err)
+	require.NotNil(t, cert)
+	require.NotNil(t, cert.Leaf)
+	require.Equal(t, domain, cert.Leaf.DNSNames[0])
+	require.Equal(t, 1, issuer.calls, "handshake must not fetch again")
+}
+
+func TestHandshakeFailsFastWithoutCertificate(t *testing.T) {
+	issuer := &fakeCertPairer{err: errors.New("acme unavailable")}
+	srv := NewServer("web", Options{Hostname: "web"})
+	start := time.Now()
+	_, err := srv.handshakeCertificate(t.Context(), issuer, "web.example.ts.net")
+	require.ErrorContains(t, err, "acme unavailable")
+	require.Less(t, time.Since(start), certHandshakeWait/2)
+}
+
+func TestExpiredPairDoesNotReachHandshake(t *testing.T) {
+	certPEM, keyPEM := testCertPair(t, "web.example.ts.net", -time.Hour)
+	expired := &fakeCertPairer{certPEM: certPEM, keyPEM: keyPEM}
+	srv := NewServer("web", Options{Hostname: "web"})
+
+	// tailscaled returns an expired pair: keep it out of the handshake path.
+	_, err := srv.fetchCertificateOnce(t.Context(), expired, "web.example.ts.net")
+	require.Error(t, err)
+	require.Nil(t, srv.cachedCertificate())
+
+	// A later fetch with a valid pair wins.
+	srv.warmCertificate(t.Context(), newFakePairer(t, "web.example.ts.net"), "web.example.ts.net")
+	require.NotNil(t, srv.cachedCertificate())
+	require.Equal(t, CertReady, mustCertState(t, srv))
+}
+
+func TestFailedRefreshKeepsServingPair(t *testing.T) {
+	const domain = "web.example.ts.net"
+	srv := NewServer("web", Options{Hostname: "web"})
+	srv.warmCertificate(t.Context(), newFakePairer(t, domain), domain)
+
+	_, err := srv.fetchCertificateOnce(t.Context(), &fakeCertPairer{err: errors.New("acme unavailable")}, domain)
+	require.Error(t, err)
+	require.Equal(t, CertReady, mustCertState(t, srv), "a failed refresh keeps the previous result")
+	require.NotNil(t, srv.cachedCertificate())
+}
+
+func TestTLSListenerServesCachedPair(t *testing.T) {
+	const domain = "web.example.ts.net"
+	issuer := newFakePairer(t, domain)
+	srv := NewServer("web", Options{Hostname: "web"})
+	srv.warmCertificate(t.Context(), issuer, domain)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { reportClose(ln.Close(), "test listener") })
+	tlsLn := tls.NewListener(ln, &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return srv.handshakeCertificate(t.Context(), issuer, domain)
+	}})
+	go func() {
+		conn, err := tlsLn.Accept()
+		if err != nil {
+			return
+		}
+		if tc, ok := conn.(*tls.Conn); ok {
+			_ = tc.Handshake()
+		}
+		_ = conn.Close()
+	}()
+
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(issuer.certPEM))
+	conn, err := tls.Dial("tcp", tlsLn.Addr().String(), &tls.Config{ServerName: domain, RootCAs: roots})
+	require.NoError(t, err)
+	defer func() { reportClose(conn.Close(), "test client") }()
+	require.Equal(t, domain, conn.ConnectionState().PeerCertificates[0].DNSNames[0])
+	require.Equal(t, 1, issuer.calls, "the listener serves the warmed pair")
+}
+
+func mustCertState(t *testing.T, srv *Server) CertState {
+	t.Helper()
+	state, _ := srv.Certificate()
+	return state
 }
 
 func TestMaintainCertificateStopsOnContext(t *testing.T) {

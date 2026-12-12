@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,6 +27,9 @@ import (
 var (
 	ErrNotStarted         = errors.New("server not started")
 	ErrUnknownHandlerType = errors.New("unknown handler type")
+	// ErrHTTPSNotEnabled stops a TLS server before it binds. Tailscale only
+	// issues a certificate when the tailnet has MagicDNS and HTTPS enabled.
+	ErrHTTPSNotEnabled = errors.New("tls handler needs MagicDNS and HTTPS enabled for the tailnet; enable HTTPS in the admin panel")
 )
 
 // Options for creating a Server.
@@ -131,21 +135,6 @@ func (s *Server) AuthURL() string {
 		return *cur
 	}
 	return ""
-}
-
-// Certificate returns the node certificate lifecycle and when it last changed.
-// The state is empty for a server that never tried a TLS certificate.
-func (s *Server) Certificate() (CertState, time.Time) {
-	if cur := s.cert.Load(); cur != nil {
-		return cur.state, cur.at
-	}
-	return "", time.Time{}
-}
-
-// setCertificate records a fetch result and wakes the status stream.
-func (s *Server) setCertificate(state CertState) {
-	s.cert.Store(&certStatus{state: state, at: time.Now()})
-	s.publishStatus()
 }
 
 func (s *Server) setAuthURL(url string) {
@@ -254,18 +243,27 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	g, gCtx := errgroup.WithContext(ctx)
 
-	// Warm the certificate in the background so a slow ACME order does not
-	// delay binding. A handshake that arrives first waits inside tsnet, which
-	// serialises issuance per domain, so the listener stays up and later
-	// handshakes reuse the result.
+	// TLS handlers serve the pair this server fetched, never the tsnet
+	// handshake path: that path calls tailscaled on every connection, caps the
+	// call at a minute, and queues on a per-domain lock while ACME runs.
+	var tlsConf *tls.Config
 	if s.needsTLS() {
+		if len(ts.CertDomains()) == 0 {
+			s.mustTransition(StateFailed)
+			return ErrHTTPSNotEnabled
+		}
+		tlsConf = &tls.Config{GetCertificate: func(hi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return s.handshakeCertificate(gCtx, lc, fqdn)
+		}}
+		// Warm the certificate in the background so a slow ACME order does not
+		// delay binding. A handshake that arrives first joins the same fetch.
 		g.Go(func() error {
 			s.warmCertificate(gCtx, lc, fqdn)
 			return nil
 		})
-		// ts-proxy uses tsnet ListenTLS directly, so tsnet's Serve cert
-		// refresh loop never runs. Poke the certificate ourselves so a
-		// renewal happens even when the node sees no inbound TLS traffic.
+		// ts-proxy owns the listener, so tsnet's Serve cert refresh loop never
+		// runs. Poke the certificate ourselves so a renewal happens even when
+		// the node sees no inbound TLS traffic.
 		g.Go(func() error { return s.maintainCertificate(gCtx, lc, fqdn) })
 	}
 
@@ -291,7 +289,7 @@ func (s *Server) Serve(ctx context.Context) error {
 				return fmt.Errorf("create handler %s %s: %w", hc.Type, hc.Listen, err)
 			}
 
-			lf := listenerFunc(ts, hc.TLS, hc.Funnel)
+			lf := listenerFunc(ts, hc.TLS, hc.Funnel, tlsConf)
 			ln, err := lf("tcp", hc.Listen)
 			if err != nil {
 				return fmt.Errorf("listen %s: %w", hc.Listen, err)
@@ -367,101 +365,6 @@ func (s *Server) needsTLS() bool {
 	return false
 }
 
-// certPairer is the part of *local.Client used to warm a TLS certificate.
-type certPairer interface {
-	CertPairWithValidity(ctx context.Context, domain string, minValidity time.Duration) (certPEM, keyPEM []byte, err error)
-}
-
-// CertState is the node certificate lifecycle reported on the status page.
-type CertState string
-
-const (
-	// CertPending means a fetch is in flight.
-	CertPending CertState = "pending"
-	// CertReady means the last fetch returned a certificate.
-	CertReady CertState = "ready"
-	// CertFailed means the last warm-up failed. A TLS handshake may still
-	// retry issuance, so this is a hint, not a hard failure.
-	CertFailed CertState = "failed"
-)
-
-// certStatus is the last certificate fetch result. It is stored behind a
-// pointer so the status page can read it without locking.
-type certStatus struct {
-	state CertState
-	at    time.Time
-}
-
-// certWarmTimeout bounds a background certificate fetch. Issuance can wait for
-// DNS propagation, which is slower than the HTTP read header timeout.
-const certWarmTimeout = 5 * time.Minute
-
-// warmCertificate fills the node certificate cache in the background, so
-// listeners can bind before issuance finishes. A failure is logged but does
-// not stop serving: a later handshake can still retry issuance.
-func (s *Server) warmCertificate(ctx context.Context, issuer certPairer, domain string) {
-	start := time.Now()
-	s.setCertificate(CertPending)
-	slog.Info("warming TLS certificate", "server", s.name, "domain", domain)
-	if err := s.fetchCertificateOnce(ctx, issuer, domain); err != nil {
-		s.setCertificate(CertFailed)
-		tsproxy.ReportError(err, "context", "warm TLS certificate", "server", s.name, "domain", domain)
-		return
-	}
-	s.setCertificate(CertReady)
-	slog.Info("TLS certificate ready",
-		"server", s.name,
-		"domain", domain,
-		"took", time.Since(start).Round(time.Millisecond),
-	)
-}
-
-// fetchCertificateOnce coalesces concurrent fetches for the same domain, so a
-// warm-up and a refresh share one call instead of issuing twice.
-func (s *Server) fetchCertificateOnce(ctx context.Context, issuer certPairer, domain string) error {
-	_, err, _ := s.certFlight.Do(domain, func() (any, error) {
-		return nil, s.fetchCertificate(ctx, issuer, domain)
-	})
-	return err
-}
-
-// fetchCertificate asks tsnet for the node certificate with the ACME-style
-// minimum validity of zero. If the cached certificate is still valid, tsnet
-// returns it and starts an asynchronous renewal when one is due; if it has
-// expired, tsnet renews synchronously under the timeout.
-func (s *Server) fetchCertificate(ctx context.Context, issuer certPairer, domain string) error {
-	ctx, cancel := context.WithTimeout(ctx, certWarmTimeout)
-	defer cancel()
-	_, _, err := issuer.CertPairWithValidity(ctx, domain, 0)
-	return err
-}
-
-// certRefreshInterval matches tsnet's Serve refresh loop. ts-proxy uses
-// ListenTLS, so that loop never starts and this one pokes the certificate so
-// an idle node still renews before expiry.
-const certRefreshInterval = time.Hour
-
-// maintainCertificate keeps the certificate fresh for as long as the server
-// runs.
-func (s *Server) maintainCertificate(ctx context.Context, issuer certPairer, domain string) error {
-	refresh := time.NewTicker(certRefreshInterval)
-	defer refresh.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-refresh.C:
-			if err := s.fetchCertificateOnce(ctx, issuer, domain); err != nil {
-				// Keep the previous state: the cached certificate may still
-				// serve, and the next tick retries.
-				tsproxy.ReportError(err, "context", "refresh TLS certificate", "server", s.name, "domain", domain)
-				continue
-			}
-			s.setCertificate(CertReady)
-		}
-	}
-}
-
 // openStateStore builds the persisted state for this server. A nil store
 // leaves tsnet on its default file store under StateDir.
 func (s *Server) openStateStore() (ipn.StateStore, error) {
@@ -517,14 +420,23 @@ func (s *Server) createHandler(hc config.HandlerConfig, fqdn string, whoIs handl
 	}
 }
 
-func listenerFunc(ts *tsnet.Server, tlsOn, funnel bool) func(string, string) (net.Listener, error) {
+// listenerFunc picks how a handler binds. Funnel keeps tsnet's listener, which
+// owns the Funnel certificate. A plain TLS handler binds the Tailscale listener
+// itself and terminates TLS with the pair fetched by this server.
+func listenerFunc(ts *tsnet.Server, tlsOn, funnel bool, tlsConf *tls.Config) func(string, string) (net.Listener, error) {
 	if funnel {
 		return func(network, addr string) (net.Listener, error) {
 			return ts.ListenFunnel(network, addr)
 		}
 	}
 	if tlsOn {
-		return ts.ListenTLS
+		return func(network, addr string) (net.Listener, error) {
+			ln, err := ts.Listen(network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return tls.NewListener(ln, tlsConf), nil
+		}
 	}
 	return ts.Listen
 }

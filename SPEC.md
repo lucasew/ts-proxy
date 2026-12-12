@@ -29,11 +29,11 @@ Tree-bound: `cmd/ts-proxyd`, `pkg/config`, `pkg/server`, `pkg/handler`, `pkg/sta
 | ID | Input | Rule | Output |
 |----|-------|------|--------|
 | TEC-1 | YAML server + auth | One `tsnet.Server` per server slug, `state` selects the backend, and the file backend keeps `<state>/<slug>` | A tailnet node named `hostname` |
-| TEC-2 | Handler `listen` + `upstream_address` | `Listen` / `ListenTLS` / `ListenFunnel` then splice or HTTP reverse proxy | Port-specific publish |
+| TEC-2 | Handler `listen` + `upstream_address` | `Listen` (plain, or wrapped with `tls.NewListener` for TLS) / `ListenFunnel` then splice or HTTP reverse proxy | Port-specific publish |
 | TEC-3 | Server `forward` host | `RegisterFallbackTCPHandler` after listeners; dest port N dials `forward:N` | Unmatched inbound TCP published |
 | TEC-4 | `status_listen` | Plain HTTP outside tsnet. `GET /` and `GET /health` | Server state, node certificate lifecycle, and handler upstream availability |
 | TEC-5 | `state` custom type (`statestore.State`) | A folder or `file:PATH` selects the file backend and keeps `PATH/<slug>/tailscaled.state`. `postgres://` runs lewkit `x/db` migrations and namespaced sqlc queries. There is no default. `Dir` gives each server its local tsnet runtime directory | Persisted tsnet node state |
-| TEC-6 | TLS handler + postgres state | Set the Kubernetes detection variables before tsnet starts so its ACME extension keeps the certificate and ACME account key in the configured `ipn.StateStore`. Warm the node certificate with `local.Client.CertPairWithValidity` in the background and refresh it hourly; listeners bind without waiting for issuance | Certificate cached across restarts |
+| TEC-6 | TLS handler + postgres state | Set the Kubernetes detection variables before tsnet starts so its ACME extension keeps the certificate and ACME account key in the configured `ipn.StateStore`. Fetch the node certificate with `local.Client.CertPairWithValidity` in the background, refresh it hourly, and terminate TLS from that pair with `tsnet.Server.Listen` + `tls.NewListener`; listeners bind without waiting for issuance | Certificate cached across restarts, every handshake served from memory |
 
 TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners always win.
 
@@ -47,7 +47,7 @@ TEC-6 relies on tsnet's cert store selection: a custom `ipn.StateStore` is used 
 | TEC-4 | adopt | `github.com/a-h/templ` page, `sakuracss.Load` |
 | TEC-5 file | adopt | `tailscale.com/ipn/store` FileStore |
 | TEC-5 postgres | adopt | `github.com/lewtec/lewkit/x/db` (golang-migrate + pgx), sqlc queries |
-| TEC-6 | adopt | `tailscale.com/client/local` `CertPairWithValidity`; tsnet ACME cert store in state-store mode |
+| TEC-6 | adopt | `tailscale.com/client/local` `CertPairWithValidity`; tsnet ACME cert store in state-store mode; `tsnet.Server.Listen` plus `crypto/tls` `NewListener` |
 | YAML + flags + env | adopt | `github.com/lewtec/lewkit/x/cmd` |
 | HTTP reverse proxy + WhoIs headers | implement | `pkg/handler/http.go` (same header set as Tailscale serve / tclip) |
 | TCP splice | implement | `pkg/handler/tcp.go` |
@@ -96,7 +96,7 @@ TEC-6 relies on tsnet's cert store selection: a custom `ipn.StateStore` is used 
 - INV-12 `state` MUST be set when the config has at least one server. It MUST be a folder, `file:PATH`, or a `postgres://` / `postgresql://` URL. A folder and `file:PATH` select the file backend. Any other scheme MUST fail load. `ts-proxyd config` MUST print the canonical `file:PATH` or URL. `--state` and `TS_PROXY_STATE` MUST override it. An empty config with no servers MAY omit `state`.
 - INV-13 The file backend MUST keep node state at `<PATH>/<slug>/tailscaled.state`. The postgres backend MUST namespace every tsnet state key by server slug, MUST apply `postgres/migrations` on open, and MUST treat a missing row as `ipn.ErrStateNotExist`. It MUST keep local tsnet runtime files under `os.UserConfigDir()/ts-proxy/<slug>`. Because that directory is ephemeral, `ts-proxyd server` MUST set `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT` before tsnet starts when the backend is postgres, so the tsnet ACME extension stores the certificate and ACME account key in the namespaced state instead of `<slug>/certs`. The file backend MUST keep certificates under its persistent `<PATH>/<slug>` directory and MUST NOT set those variables.
 - INV-14 A postgres connection or migration failure MUST stop `ts-proxyd server` before any server starts. `--dry-run` MUST use the configured backend for authentication.
-- INV-15 A TLS or Funnel handler MUST bind without waiting for certificate issuance. The server MUST warm the node certificate with `local.Client.CertPairWithValidity` in the background (bounded by a timeout) and MUST coalesce concurrent warm-up and refresh calls for a domain into one. A handshake that arrives before the certificate is ready waits inside tsnet, which serialises issuance per domain, so issuance MUST NOT delay binding. While serving, the server MUST poke the certificate at least hourly so renewal does not depend on inbound traffic (tsnet's own Serve refresh loop does not run for `ListenTLS`). A warm-up or refresh failure MUST be logged and MUST NOT stop the process; a later handshake MAY retry. The server MUST report the latest warm-up or refresh result as `pending`, `ready`, or `failed` through the status listener (INV-11). A failed refresh MUST keep the previous result, because the cached certificate may still serve.
+- INV-15 A TLS handler MUST bind without waiting for certificate issuance, MUST NOT call `tsnet.Server.ListenTLS`, and MUST terminate TLS from the pair this server fetched (`tsnet.Server.Listen` plus `tls.NewListener`), so a handshake never triggers issuance. The server MUST fetch the node certificate with `local.Client.CertPairWithValidity` in the background (bounded by a timeout), MUST refresh it hourly, and MUST coalesce concurrent fetches for a domain into one. A handshake without a cached pair MUST join the fetch in flight and MUST stop waiting before the HTTP read header timeout, so a stuck order fails fast instead of hanging the connection. While serving, the hourly refresh MUST run even without inbound traffic, because tsnet's own Serve refresh loop is not used. A fetch failure MUST be logged and MUST NOT stop the process; a later handshake MAY retry. The server MUST report the latest fetch result as `pending`, `ready`, or `failed` through the status listener (INV-11). A failed refresh MUST keep serving the cached pair, because a certificate that still works outlives a failed renewal. A Funnel handler MUST keep `tsnet.Server.ListenFunnel`, which owns the Funnel certificate.
 
 ## Errors
 
@@ -112,6 +112,7 @@ TEC-6 relies on tsnet's cert store selection: a custom `ipn.StateStore` is used 
 | `Config.ExpandEnv` | `${UNSET}` | `ErrUndefinedEnvVar` |
 | `Server.Serve` | `Start` not called | `ErrNotStarted` |
 | `Server.Serve` | certificate warm-up fails or times out | log and keep serving (listeners are already bound); a later handshake may retry |
+| `Server.Serve` | TLS handler while the tailnet has no certificate domain | `ErrHTTPSNotEnabled`, the server fails before binding |
 | fallback dial | `forward:N` unreachable | close inbound conn, log, keep serving |
 
 ## Success
