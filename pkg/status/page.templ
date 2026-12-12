@@ -57,6 +57,17 @@ templ DashBody(ok bool, servers []Server) {
 					}
 				</dd>
 			}
+			if srv.CertificateError != "" {
+				<dt>Certificate error</dt>
+				<dd>{ srv.CertificateError }</dd>
+			}
+			if !srv.CertificateRetryAt.IsZero() {
+				<dt>Certificate retry</dt>
+				<dd>
+					{ srv.CertificateRetryAt.UTC().Format(time.RFC3339) }
+					{ " (in " + untilOf(srv.CertificateRetryAt, time.Now()) + ")" }
+				</dd>
+			}
 			if srv.Forward != "" {
 				<dt>Forward</dt>
 				<dd>{ srv.Forward }</dd>

@@ -57,7 +57,12 @@ type Server struct {
 	Certificate string
 	// CertificateAt is when Certificate last changed.
 	CertificateAt time.Time
-	Handlers      []Handler
+	// CertificateError is the last certificate fetch failure, if any.
+	CertificateError string
+	// CertificateRetryAt is when the CA allows another issuance after a
+	// rate limit, or the zero time when no wait was requested.
+	CertificateRetryAt time.Time
+	Handlers           []Handler
 }
 
 // Handler is one published port and its upstream.
@@ -127,14 +132,16 @@ type healthDoc struct {
 }
 
 type healthServer struct {
-	Name          string          `json:"name"`
-	State         string          `json:"state"`
-	FQDN          string          `json:"fqdn"`
-	Forward       string          `json:"forward,omitempty"`
-	AuthURL       string          `json:"auth_url,omitempty"`
-	Certificate   string          `json:"certificate,omitempty"`
-	CertificateAt time.Time       `json:"certificate_at,omitzero"`
-	Handlers      []healthHandler `json:"handlers"`
+	Name               string          `json:"name"`
+	State              string          `json:"state"`
+	FQDN               string          `json:"fqdn"`
+	Forward            string          `json:"forward,omitempty"`
+	AuthURL            string          `json:"auth_url,omitempty"`
+	Certificate        string          `json:"certificate,omitempty"`
+	CertificateAt      time.Time       `json:"certificate_at,omitzero"`
+	CertificateError   string          `json:"certificate_error,omitempty"`
+	CertificateRetryAt time.Time       `json:"certificate_retry_at,omitzero"`
+	Handlers           []healthHandler `json:"handlers"`
 }
 
 type healthHandler struct {
@@ -258,7 +265,15 @@ func renderBody(ctx context.Context, servers []Server) ([]byte, error) {
 
 // ageOf formats how long ago t was, coarse enough to stay readable on the page.
 func ageOf(t time.Time, now time.Time) string {
-	d := now.Sub(t)
+	return spanOf(now.Sub(t))
+}
+
+// untilOf formats how long until t, coarse enough to stay readable on the page.
+func untilOf(t time.Time, now time.Time) string {
+	return spanOf(t.Sub(now))
+}
+
+func spanOf(d time.Duration) string {
 	if d < 0 {
 		d = 0
 	}
@@ -289,14 +304,16 @@ func (p *page) document(ctx context.Context) healthDoc {
 			}
 		}
 		doc.Servers[i] = healthServer{
-			Name:          srv.Name,
-			State:         srv.State,
-			FQDN:          srv.FQDN,
-			Forward:       srv.Forward,
-			AuthURL:       srv.AuthURL,
-			Certificate:   srv.Certificate,
-			CertificateAt: srv.CertificateAt,
-			Handlers:      handlers,
+			Name:               srv.Name,
+			State:              srv.State,
+			FQDN:               srv.FQDN,
+			Forward:            srv.Forward,
+			AuthURL:            srv.AuthURL,
+			Certificate:        srv.Certificate,
+			CertificateAt:      srv.CertificateAt,
+			CertificateError:   srv.CertificateError,
+			CertificateRetryAt: srv.CertificateRetryAt,
+			Handlers:           handlers,
 		}
 	}
 	return doc
