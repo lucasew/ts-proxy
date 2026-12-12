@@ -50,6 +50,9 @@ func NewSupervisor(cfg *config.Config) *Supervisor {
 			Forward:  scfg.Forward,
 			Handlers: scfg.Handlers,
 			Store:    store,
+			// The postgres backend keeps local runtime files in a container
+			// directory, so mirror certificates into the persistent state.
+			MirrorCerts: cfg.State.Kind() == statestore.KindPostgres,
 		})
 		srv.bus = bus
 		servers = append(servers, srv)

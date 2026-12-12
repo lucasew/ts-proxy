@@ -33,6 +33,7 @@ Tree-bound: `cmd/ts-proxyd`, `pkg/config`, `pkg/server`, `pkg/handler`, `pkg/sta
 | TEC-3 | Server `forward` host | `RegisterFallbackTCPHandler` after listeners; dest port N dials `forward:N` | Unmatched inbound TCP published |
 | TEC-4 | `status_listen` | Plain HTTP outside tsnet. `GET /` and `GET /health` | Server state and handler upstream availability |
 | TEC-5 | `state` custom type (`statestore.State`) | A folder or `file:PATH` selects the file backend and keeps `PATH/<slug>/tailscaled.state`. `postgres://` runs lewkit `x/db` migrations and namespaced sqlc queries. There is no default. `Dir` gives each server its local tsnet runtime directory | Persisted tsnet node state |
+| TEC-6 | TLS handler + ephemeral `Dir` | Fetch the node certificate with `local.Client.CertPairWithValidity` before `ListenTLS` accepts, and mirror `<Dir>/certs` (certificate + ACME account key) into the postgres state | Certificate cached across restarts |
 
 TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners always win.
 
@@ -44,6 +45,7 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 | TEC-4 | adopt | `github.com/a-h/templ` page, `sakuracss.Load` |
 | TEC-5 file | adopt | `tailscale.com/ipn/store` FileStore |
 | TEC-5 postgres | adopt | `github.com/lewtec/lewkit/x/db` (golang-migrate + pgx), sqlc queries |
+| TEC-6 | adopt | `tailscale.com/client/local` `CertPairWithValidity`; tsnet `Dir/certs` layout |
 | YAML + flags + env | adopt | `github.com/lewtec/lewkit/x/cmd` |
 | HTTP reverse proxy + WhoIs headers | implement | `pkg/handler/http.go` (same header set as Tailscale serve / tclip) |
 | TCP splice | implement | `pkg/handler/tcp.go` |
@@ -90,8 +92,9 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 - INV-10 HTTP handlers MUST add Tailscale WhoIs headers. TCP splice and `forward` MUST NOT invent those headers.
 - INV-11 The status listener MUST be plain HTTP on `status_listen` (default `127.0.0.1:8090`). It MUST NOT use tsnet `Listen`, `ListenTLS`, or `ListenFunnel`. `GET /health` MUST return 200 only when every server state is `running`, and 503 otherwise. `GET /` MUST show each server state and each handler upstream availability. `GET /events` MUST push a server-sent event when a server changes state. `--dry-run` MUST NOT bind it. An empty `status_listen` before defaults is filled. After defaults, a value that is not `host:port` MUST fail `Validate`.
 - INV-12 `state` MUST be set when the config has at least one server. It MUST be a folder, `file:PATH`, or a `postgres://` / `postgresql://` URL. A folder and `file:PATH` select the file backend. Any other scheme MUST fail load. `ts-proxyd config` MUST print the canonical `file:PATH` or URL. `--state` and `TS_PROXY_STATE` MUST override it. An empty config with no servers MAY omit `state`.
-- INV-13 The file backend MUST keep node state at `<PATH>/<slug>/tailscaled.state`. The postgres backend MUST namespace every tsnet state key by server slug, MUST apply `postgres/migrations` on open, and MUST treat a missing row as `ipn.ErrStateNotExist`. It MUST keep local tsnet runtime files under `os.UserConfigDir()/ts-proxy/<slug>`.
+- INV-13 The file backend MUST keep node state at `<PATH>/<slug>/tailscaled.state`. The postgres backend MUST namespace every tsnet state key by server slug, MUST apply `postgres/migrations` on open, and MUST treat a missing row as `ipn.ErrStateNotExist`. It MUST keep local tsnet runtime files under `os.UserConfigDir()/ts-proxy/<slug>`. Because that directory is ephemeral, the postgres backend MUST mirror the server's certificate and ACME account key from `<slug>/certs` into the namespaced state and restore them before serving. The file backend MUST rely on its persistent `<PATH>/<slug>` directory and MUST NOT mirror.
 - INV-14 A postgres connection or migration failure MUST stop `ts-proxyd server` before any server starts. `--dry-run` MUST use the configured backend for authentication.
+- INV-15 A TLS or Funnel handler MUST warm the node certificate with `local.Client.CertPairWithValidity` (bounded by a timeout) before accepting connections. The first certificate issuance MUST NOT be started by a TLS handshake. A warm-up failure MUST be logged and MUST NOT stop the process; a later handshake MAY retry.
 
 ## Errors
 
@@ -106,6 +109,7 @@ TEC-3 wraps `tailscale.com/tsnet.Server.RegisterFallbackTCPHandler`. Listeners a
 | `Config.Validate` | handler missing listen/upstream | `ErrListenRequired` / `ErrUpstreamRequired` |
 | `Config.ExpandEnv` | `${UNSET}` | `ErrUndefinedEnvVar` |
 | `Server.Serve` | `Start` not called | `ErrNotStarted` |
+| `Server.Serve` | certificate warm-up fails or times out | log, start the TLS handler anyway; a later handshake may retry |
 | fallback dial | `forward:N` unreachable | close inbound conn, log, keep serving |
 
 ## Success

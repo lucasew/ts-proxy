@@ -12,10 +12,16 @@ with your Tailscale account. You can supply an auth key via the environment (see
 `auth_key: "${TS_AUTHKEY}"` in the config file) or follow the login URL printed
 on first start.
 
-After the initial login, Tailscale stores certificates and node state in the
-configured `state`. It can be a folder (one subdirectory per server slug) or a
-postgres database. There is no default, so a config with servers sets `state`.
-Subsequent starts normally require no interaction.
+After the initial login, Tailscale stores node state in the configured `state`.
+It can be a folder (one subdirectory per server slug) or a postgres database.
+There is no default, so a config with servers sets `state`. Subsequent starts
+normally require no interaction.
+
+TLS handlers fetch the node certificate before they start listening, so the
+first HTTPS request does not wait for Let's Encrypt. With the postgres backend,
+ts-proxy also keeps the certificate and its ACME account key in the database
+and restores them on start, so a redeploy or a move to another machine reuses
+the same certificate instead of requesting a new one.
 
 As the [main build of Tailscale](https://tailscale.com/s/serve-headers), you
 can get information about the user accessing the service using the following

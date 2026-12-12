@@ -37,6 +37,10 @@ type Options struct {
 	// Store returns the persisted tsnet state for a server key. Nil keeps
 	// tsnet's default file store at StateDir/tailscaled.state.
 	Store statestore.Store
+	// MirrorCerts mirrors StateDir/certs into Store. Set it when StateDir is
+	// ephemeral (the postgres backend) so a restart keeps the certificate and
+	// its ACME account key. The file backend already persists StateDir.
+	MirrorCerts bool
 }
 
 // Server manages a single Tailscale node and its handlers.
@@ -47,6 +51,7 @@ type Server struct {
 	ts      currentTS
 	bus     *event.Bus[struct{}]
 	authURL atomic.Pointer[string]
+	certs   *certCache
 }
 
 // NewServer creates a server from options.
@@ -154,11 +159,15 @@ func (s *Server) Start(ctx context.Context) error {
 		s.mustTransition(StateFailed)
 		return err
 	}
+	if s.opts.MirrorCerts && state != nil {
+		s.certs = newCertCache(state, s.opts.StateDir)
+	}
 
 	ts := &tsnet.Server{
 		Hostname: s.opts.Hostname,
 		Dir:      s.opts.StateDir,
 		Store:    state,
+		Logf:     s.tsnetLogf,
 	}
 	if s.opts.AuthKey != "" {
 		ts.AuthKey = s.opts.AuthKey
@@ -205,9 +214,32 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 
 	fqdn := s.FQDN()
+	if s.certs != nil {
+		if err := s.certs.restore(fqdn); err != nil {
+			tsproxy.ReportError(err, "context", "restore TLS certificate cache", "server", s.name)
+		}
+	}
 	s.mustTransition(StateRunning)
 
 	g, gCtx := errgroup.WithContext(ctx)
+
+	// TLS handlers wait until the node certificate is cached. Issuing from the
+	// handshake path would race the HTTP read header timeout (and a restart
+	// would reissue every certificate), so warm before accepting connections.
+	var certReady <-chan struct{}
+	if s.needsTLS() {
+		ready := make(chan struct{})
+		certReady = ready
+		g.Go(func() error {
+			defer close(ready)
+			s.warmCertificate(gCtx, lc, fqdn)
+			s.saveCerts()
+			return nil
+		})
+		if s.certs != nil {
+			g.Go(func() error { return s.mirrorCerts(gCtx) })
+		}
+	}
 
 	if s.opts.Forward != "" {
 		fwd := handler.NewTCP("tcp", s.opts.Forward)
@@ -226,6 +258,14 @@ func (s *Server) Serve(ctx context.Context) error {
 
 	for _, hc := range s.opts.Handlers {
 		g.Go(func() error {
+			if certReady != nil && (hc.TLS || hc.Funnel) {
+				select {
+				case <-certReady:
+				case <-gCtx.Done():
+					return nil
+				}
+			}
+
 			h, err := s.createHandler(hc, fqdn, whoIs)
 			if err != nil {
 				return fmt.Errorf("create handler %s %s: %w", hc.Type, hc.Listen, err)
@@ -284,11 +324,79 @@ func (s *Server) Run(ctx context.Context) error {
 
 // Close shuts down the Tailscale node.
 func (s *Server) Close() error {
+	s.saveCerts()
 	ts := s.ts.take()
 	if ts == nil {
 		return nil
 	}
 	return ts.Close()
+}
+
+// tsnetLogf routes tsnet's verbose backend logs (including certificate
+// issuance) to slog, so `-v` shows them instead of discarding them.
+func (s *Server) tsnetLogf(format string, args ...any) {
+	slog.Debug(fmt.Sprintf(format, args...), "server", s.name, "component", "tsnet")
+}
+
+// needsTLS reports whether any handler terminates TLS.
+func (s *Server) needsTLS() bool {
+	for _, hc := range s.opts.Handlers {
+		if hc.TLS || hc.Funnel {
+			return true
+		}
+	}
+	return false
+}
+
+// certWarmTimeout bounds the startup certificate fetch. Issuance can wait for
+// DNS propagation, which is slower than the HTTP read header timeout.
+const certWarmTimeout = 5 * time.Minute
+
+// warmCertificate fills the node certificate cache before handlers accept
+// connections. A failure is logged but does not stop serving: a later
+// handshake can still retry issuance.
+func (s *Server) warmCertificate(ctx context.Context, issuer certPairer, domain string) {
+	ctx, cancel := context.WithTimeout(ctx, certWarmTimeout)
+	defer cancel()
+
+	start := time.Now()
+	slog.Info("warming TLS certificate", "server", s.name, "domain", domain)
+	if _, _, err := issuer.CertPairWithValidity(ctx, domain, 0); err != nil {
+		tsproxy.ReportError(err, "context", "warm TLS certificate", "server", s.name, "domain", domain)
+		return
+	}
+	slog.Info("TLS certificate ready",
+		"server", s.name,
+		"domain", domain,
+		"took", time.Since(start).Round(time.Millisecond),
+	)
+}
+
+// certMirrorInterval is how often the ephemeral cert directory is copied into
+// the persisted state store. Renewals happen through the handshake path, so a
+// periodic mirror keeps them across a restart.
+const certMirrorInterval = 15 * time.Minute
+
+func (s *Server) mirrorCerts(ctx context.Context) error {
+	ticker := time.NewTicker(certMirrorInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			s.saveCerts()
+		}
+	}
+}
+
+func (s *Server) saveCerts() {
+	if s.certs == nil {
+		return
+	}
+	if err := s.certs.save(); err != nil {
+		tsproxy.ReportError(err, "context", "save TLS certificate cache", "server", s.name)
+	}
 }
 
 // openStateStore builds the persisted state for this server. A nil store
