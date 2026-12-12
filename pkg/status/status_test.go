@@ -36,11 +36,13 @@ func TestHealthAndDash(t *testing.T) {
 
 	snap := func() []status.Server {
 		return []status.Server{{
-			Name:    "web",
-			State:   "running",
-			FQDN:    "web.example.ts.net",
-			Forward: "127.0.0.2",
-			AuthURL: "https://login.tailscale.com/a/example",
+			Name:          "web",
+			State:         "running",
+			FQDN:          "web.example.ts.net",
+			Forward:       "127.0.0.2",
+			AuthURL:       "https://login.tailscale.com/a/example",
+			Certificate:   "ready",
+			CertificateAt: time.Now().Add(-90 * time.Second),
 			Handlers: []status.Handler{
 				{Type: "tcp", Listen: ":22", Upstream: up.Addr().String(), Network: "tcp"},
 				{Type: "tcp", Listen: ":23", Upstream: closedAddr, Network: "tcp"},
@@ -57,8 +59,9 @@ func TestHealthAndDash(t *testing.T) {
 		var doc struct {
 			OK      bool `json:"ok"`
 			Servers []struct {
-				Name     string `json:"name"`
-				Handlers []struct {
+				Name        string `json:"name"`
+				Certificate string `json:"certificate"`
+				Handlers    []struct {
 					Listen       string `json:"listen"`
 					Availability string `json:"availability"`
 				} `json:"handlers"`
@@ -68,6 +71,7 @@ func TestHealthAndDash(t *testing.T) {
 		require.True(t, doc.OK)
 		require.Len(t, doc.Servers, 1)
 		require.Equal(t, "web", doc.Servers[0].Name)
+		require.Equal(t, "ready", doc.Servers[0].Certificate)
 		got := map[string]string{}
 		for _, handler := range doc.Servers[0].Handlers {
 			got[handler.Listen] = handler.Availability
@@ -91,7 +95,7 @@ func TestHealthAndDash(t *testing.T) {
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 		require.Equal(t, http.StatusOK, rec.Code)
 		body := rec.Body.String()
-		for _, want := range []string{sakuracss.Path, "/events", "<svg", "web", "running", "127.0.0.2", "https://login.tailscale.com/a/example", status.AvailabilityUp, "All servers are running."} {
+		for _, want := range []string{sakuracss.Path, "/events", "<svg", "web", "running", "127.0.0.2", "https://login.tailscale.com/a/example", status.AvailabilityUp, "All servers are running.", "Certificate", "ready", "ago"} {
 			assert.Contains(t, body, want)
 		}
 	})

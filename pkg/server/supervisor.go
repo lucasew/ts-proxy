@@ -110,6 +110,7 @@ func (s *Supervisor) DisplayAuthenticated() string {
 func (s *Supervisor) Snapshot() []status.Server {
 	out := make([]status.Server, 0, len(s.servers))
 	for _, srv := range s.servers {
+		cert, certAt := srv.Certificate()
 		handlers := make([]status.Handler, len(srv.opts.Handlers))
 		for i, h := range srv.opts.Handlers {
 			handlers[i] = status.Handler{
@@ -120,12 +121,14 @@ func (s *Supervisor) Snapshot() []status.Server {
 			}
 		}
 		out = append(out, status.Server{
-			Name:     srv.Name(),
-			State:    string(srv.State()),
-			FQDN:     srv.FQDN(),
-			Forward:  srv.opts.Forward,
-			AuthURL:  srv.AuthURL(),
-			Handlers: handlers,
+			Name:          srv.Name(),
+			State:         string(srv.State()),
+			FQDN:          srv.FQDN(),
+			Forward:       srv.opts.Forward,
+			AuthURL:       srv.AuthURL(),
+			Certificate:   string(cert),
+			CertificateAt: certAt,
+			Handlers:      handlers,
 		})
 	}
 	return out

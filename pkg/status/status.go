@@ -37,6 +37,9 @@ const (
 	// AvailabilityUnchecked means the upstream is not probed (UDP, or no address).
 	AvailabilityUnchecked = "unchecked"
 
+	// CertificatePending means the background certificate fetch is still running.
+	CertificatePending = "pending"
+
 	stateRunning = "running"
 	probeTimeout = 300 * time.Millisecond
 	eventEvery   = 5 * time.Second
@@ -44,12 +47,17 @@ const (
 
 // Server is one tsnet server at a moment in time.
 type Server struct {
-	Name     string
-	State    string
-	FQDN     string
-	Forward  string
-	AuthURL  string
-	Handlers []Handler
+	Name    string
+	State   string
+	FQDN    string
+	Forward string
+	AuthURL string
+	// Certificate is the node certificate lifecycle: "pending", "ready", or
+	// "failed". It is empty when the server has no TLS handler.
+	Certificate string
+	// CertificateAt is when Certificate last changed.
+	CertificateAt time.Time
+	Handlers      []Handler
 }
 
 // Handler is one published port and its upstream.
@@ -119,12 +127,14 @@ type healthDoc struct {
 }
 
 type healthServer struct {
-	Name     string          `json:"name"`
-	State    string          `json:"state"`
-	FQDN     string          `json:"fqdn"`
-	Forward  string          `json:"forward,omitempty"`
-	AuthURL  string          `json:"auth_url,omitempty"`
-	Handlers []healthHandler `json:"handlers"`
+	Name          string          `json:"name"`
+	State         string          `json:"state"`
+	FQDN          string          `json:"fqdn"`
+	Forward       string          `json:"forward,omitempty"`
+	AuthURL       string          `json:"auth_url,omitempty"`
+	Certificate   string          `json:"certificate,omitempty"`
+	CertificateAt time.Time       `json:"certificate_at,omitzero"`
+	Handlers      []healthHandler `json:"handlers"`
 }
 
 type healthHandler struct {
@@ -246,6 +256,22 @@ func renderBody(ctx context.Context, servers []Server) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// ageOf formats how long ago t was, coarse enough to stay readable on the page.
+func ageOf(t time.Time, now time.Time) string {
+	d := now.Sub(t)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < time.Minute:
+		return d.Round(time.Second).String()
+	case d < time.Hour:
+		return d.Round(time.Minute).String()
+	default:
+		return d.Round(time.Hour).String()
+	}
+}
+
 func (p *page) document(ctx context.Context) healthDoc {
 	servers := p.probe(ctx)
 	doc := healthDoc{
@@ -263,12 +289,14 @@ func (p *page) document(ctx context.Context) healthDoc {
 			}
 		}
 		doc.Servers[i] = healthServer{
-			Name:     srv.Name,
-			State:    srv.State,
-			FQDN:     srv.FQDN,
-			Forward:  srv.Forward,
-			AuthURL:  srv.AuthURL,
-			Handlers: handlers,
+			Name:          srv.Name,
+			State:         srv.State,
+			FQDN:          srv.FQDN,
+			Forward:       srv.Forward,
+			AuthURL:       srv.AuthURL,
+			Certificate:   srv.Certificate,
+			CertificateAt: srv.CertificateAt,
+			Handlers:      handlers,
 		}
 	}
 	return doc
@@ -350,9 +378,11 @@ var glyphs = map[string]struct {
 }{
 	"running":        {colorOK, `<path d="M3.5 8.5 6.5 11.5 12.5 4.5"/>`},
 	"up":             {colorOK, `<path d="M3.5 8.5 6.5 11.5 12.5 4.5"/>`},
+	"ready":          {colorOK, `<path d="M3.5 8.5 6.5 11.5 12.5 4.5"/>`},
 	"failed":         {colorBad, `<path d="M4 4l8 8M12 4 4 12"/>`},
 	"down":           {colorBad, `<path d="M4 4l8 8M12 4 4 12"/>`},
 	"warn":           {colorWait, `<path d="M8 2.5 14.5 13.5h-13Z"/><path d="M8 6.5v3M8 11.5h.01"/>`},
+	"pending":        {colorWait, `<circle cx="8" cy="8" r="5"/><path d="M8 5v3.2l2.2 1.3"/>`},
 	"stopped":        {colorIdle, `<rect x="4" y="4" width="8" height="8" rx="1"/>`},
 	"init":           {colorIdle, `<circle cx="8" cy="8" r="5"/>`},
 	"unchecked":      {colorIdle, `<path d="M4 8h8"/>`},

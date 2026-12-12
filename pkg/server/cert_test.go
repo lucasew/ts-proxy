@@ -34,6 +34,23 @@ func TestWarmCertificateFailureDoesNotPanic(t *testing.T) {
 	require.Equal(t, "web.example.ts.net", issuer.domain)
 }
 
+func TestWarmCertificateReportsState(t *testing.T) {
+	srv := NewServer("web", Options{Hostname: "web"})
+	state, at := srv.Certificate()
+	require.Equal(t, CertState(""), state, "no fetch yet")
+	require.True(t, at.IsZero())
+
+	srv.warmCertificate(t.Context(), new(fakeCertPairer), "web.example.ts.net")
+	state, at = srv.Certificate()
+	require.Equal(t, CertReady, state)
+	require.False(t, at.IsZero())
+
+	failing := NewServer("api", Options{Hostname: "api"})
+	failing.warmCertificate(t.Context(), &fakeCertPairer{err: errors.New("acme unavailable")}, "api.example.ts.net")
+	state, _ = failing.Certificate()
+	require.Equal(t, CertFailed, state)
+}
+
 func TestMaintainCertificateStopsOnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

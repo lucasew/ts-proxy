@@ -109,6 +109,26 @@ func TestSnapshotHealthFollowsRunningState(t *testing.T) {
 	)
 }
 
+func TestSnapshotCarriesCertificateState(t *testing.T) {
+	cfg := &config.Config{
+		Servers: map[string]config.ServerConfig{
+			"web": {Hostname: "web"},
+		},
+	}
+	sup := newTestSupervisor(t, cfg)
+	srv := sup.servers[0]
+
+	snap := sup.Snapshot()
+	require.Len(t, snap, 1)
+	require.Empty(t, snap[0].Certificate, "no TLS handler, no certificate")
+	require.True(t, snap[0].CertificateAt.IsZero())
+
+	srv.setCertificate(CertPending)
+	snap = sup.Snapshot()
+	require.Equal(t, string(CertPending), snap[0].Certificate)
+	require.False(t, snap[0].CertificateAt.IsZero())
+}
+
 func TestDisplayAuthenticatedUsesFQDNFallback(t *testing.T) {
 	cfg := &config.Config{
 		Servers: map[string]config.ServerConfig{

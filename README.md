@@ -85,7 +85,7 @@ Global flags (available to all commands):
 
 `ts-proxyd server` binds `status_listen` before it starts any Tailscale node. `--dry-run` does not bind it.
 
-Open `http://127.0.0.1:8090/` for a page that lists each server. The page shows the lifecycle state (`init`, `starting`, `authenticating`, `running`, `failed`, `stopped`), the hostname, `forward` when set, and each handler. Handler rows include a TCP dial result: `up`, `down`, or `unchecked` (UDP). The page is a [templ](https://templ.guide) component. It loads [Sakura CSS](https://github.com/oxalorg/sakura) with `sakuracss.Load`. Each state and each availability has an icon beside the word.
+Open `http://127.0.0.1:8090/` for a page that lists each server. The page shows the lifecycle state (`init`, `starting`, `authenticating`, `running`, `failed`, `stopped`), the hostname, `forward` when set, and each handler. Handler rows include a TCP dial result: `up`, `down`, or `unchecked` (UDP). A server with a TLS or Funnel handler also shows the node certificate: `pending` while the background fetch runs, `ready` after it succeeds, and `failed` when it fails, with how long ago that result changed. The page is a [templ](https://templ.guide) component. It loads [Sakura CSS](https://github.com/oxalorg/sakura) with `sakuracss.Load`. Each state, certificate, and availability has an icon beside the word.
 
 The page keeps a server-sent stream at `/events`. The stream pushes a lifecycle change at once. The stream checks handler availability every 5 seconds.
 
