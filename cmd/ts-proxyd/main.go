@@ -15,7 +15,7 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	app, err := cmd.Parse[cmd.App[root]](os.Args[1:]...)
+	app, err := cmd.Parse[cmd.App[root]](verboseArgs(os.Args[1:])...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -24,6 +24,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// verboseArgs prepends lewkit's verbosity flag when TS_PROXY_VERBOSE is set.
+// lewkit's -v/--verbose has no env tag, so a container or service manager can
+// only raise the log level by changing the argument list. The value is the
+// count -v would take, and a command-line -v still adds to it.
+func verboseArgs(args []string) []string {
+	value := os.Getenv("TS_PROXY_VERBOSE")
+	if value == "" {
+		return args
+	}
+	return append([]string{"--verbose", value}, args...)
 }
 
 type root struct {

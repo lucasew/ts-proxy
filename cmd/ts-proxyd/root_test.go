@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -215,4 +216,19 @@ servers:
 	require.NoError(t, runErr)
 	require.Contains(t, string(out), "status_listen: 127.0.0.1:8090")
 	require.Contains(t, string(out), "state: file:/var/lib/ts-proxy")
+}
+
+func TestVerboseArgs(t *testing.T) {
+	t.Setenv("TS_PROXY_VERBOSE", "")
+	assert.Equal(t, []string{"server"}, verboseArgs([]string{"server"}))
+
+	t.Setenv("TS_PROXY_VERBOSE", "2")
+	assert.Equal(t, []string{"--verbose", "2", "server"}, verboseArgs([]string{"server"}))
+}
+
+func TestVerboseEnvRaisesLogLevel(t *testing.T) {
+	t.Setenv("TS_PROXY_VERBOSE", "1")
+	app, err := cmd.Parse[cmd.App[root]](verboseArgs([]string{"server"})...)
+	require.NoError(t, err)
+	assert.Equal(t, slog.LevelDebug, app.LogLevel())
 }

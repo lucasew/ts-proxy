@@ -79,7 +79,7 @@ Global flags (available to all commands):
 - `--stop-on-fail` – if any server fails, stop the whole process (instead of restarting the failed one).
 - `--status-listen` – status listener address. Default `127.0.0.1:8090`. A bare port listens on every interface (`8090` means `:8090`).
 
-`ts-proxyd server --help` lists `--dry-run`. `-h` / `--help` prints help, `--version` prints the build version, and `-v` raises log verbosity. Those flags come from lewkit.
+`ts-proxyd server --help` lists `--dry-run`. `-h` / `--help` prints help, `--version` prints the build version, and `-v` raises log verbosity. Those flags come from lewkit. lewkit's verbosity flag has no environment variable, so ts-proxyd adds `TS_PROXY_VERBOSE`: its value is the count `-v` would take (`TS_PROXY_VERBOSE=1` is `-v`), and a command-line `-v` still adds to it. `TS_PROXY_VERBOSE=1` is enough to see certificate issuance from tsnet.
 
 ## Status listener
 
@@ -188,7 +188,7 @@ A server with no handlers and no `forward` is valid. The node stays on the tailn
 - `state` values containing `${VAR}` are expanded at load time using the process environment.
 - `auth_key` values containing `${VAR}` are expanded at load time using the process environment.
 - The `config` subcommand shows you exactly what will be used after defaults are applied and variables expanded.
-- You can override `state`, `stop_on_fail`, and `status_listen` from the command line or `TS_PROXY_STATE`, `TS_PROXY_STOP_ON_FAIL`, and `TS_PROXY_STATUS_LISTEN`.
+- You can override `state`, `stop_on_fail`, and `status_listen` from the command line or `TS_PROXY_STATE`, `TS_PROXY_STOP_ON_FAIL`, and `TS_PROXY_STATUS_LISTEN`. `TS_PROXY_VERBOSE` sets the `-v` count.
 
 ## Release schedule
 Version structure example: 0.7.10
