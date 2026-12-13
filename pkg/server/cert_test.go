@@ -169,11 +169,11 @@ func TestRateLimitGateSkipsIssuance(t *testing.T) {
 	require.Equal(t, 1, issuer.calls)
 
 	_, err := srv.handshakeCertificate(t.Context(), issuer, domain)
-	require.ErrorContains(t, err, "rate-limited")
+	require.ErrorIs(t, err, ErrCertificateRateLimited)
 	require.Equal(t, 1, issuer.calls, "a handshake must not retry while the window is open")
 
 	_, err = srv.fetchCertificateOnce(t.Context(), issuer, domain)
-	require.ErrorContains(t, err, "rate-limited")
+	require.ErrorIs(t, err, ErrCertificateRateLimited)
 	require.Equal(t, 1, issuer.calls, "a refresh must not retry while the window is open")
 }
 
