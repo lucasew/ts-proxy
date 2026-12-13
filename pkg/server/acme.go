@@ -9,9 +9,9 @@ import (
 	"sync"
 )
 
-// acmeRateLimitType is the ACME problem type the CA returns when it refuses to
-// issue another certificate for a while.
-const acmeRateLimitType = "urn:ietf:params:acme:error:rateLimited"
+// acmeRateLimitSuffix is the tail of the ACME problem type the CA returns when
+// it refuses to issue another certificate for a while.
+const acmeRateLimitSuffix = ":ratelimited"
 
 // SurfaceACMERateLimits makes the ACME client return a CA rate limit at once
 // instead of retrying it inside tailscaled. tsnet's local API fetches the node
@@ -70,5 +70,5 @@ func isACMERateLimit(body []byte) bool {
 	if json.Unmarshal(body, &problem) != nil {
 		return false
 	}
-	return strings.HasSuffix(strings.ToLower(problem.Type), ":ratelimited")
+	return strings.HasSuffix(strings.ToLower(problem.Type), acmeRateLimitSuffix)
 }
