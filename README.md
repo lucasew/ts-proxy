@@ -24,8 +24,9 @@ arrives while a certificate is still being issued joins the same in-flight
 fetch and gives up after ten seconds instead of hanging the connection, and
 concurrent fetches share one issuance. While running, ts-proxy refreshes the
 certificate hourly, so renewal does not depend on incoming traffic. When the CA
-rate-limits issuance, ts-proxy remembers the retry time it returns and starts no
-new attempt before it. With the postgres backend, ts-proxy asks tsnet to keep
+rate-limits issuance, the fetch fails at once with the CA's retry time instead
+of retrying until the fetch times out; ts-proxy remembers that time and starts
+no new attempt before it. With the postgres backend, ts-proxy asks tsnet to keep
 the certificate and its ACME
 account key in the same state database as the node, so a redeploy or a move to
 another machine reuses them instead of requesting a new certificate. tsnet only
