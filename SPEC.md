@@ -111,7 +111,8 @@ TEC-6 relies on tsnet's cert store selection: a custom `ipn.StateStore` is used 
 | `Config.Validate` | handler missing listen/upstream | `ErrListenRequired` / `ErrUpstreamRequired` |
 | `Config.ExpandEnv` | `${UNSET}` | `ErrUndefinedEnvVar` |
 | `Server.Serve` | `Start` not called | `ErrNotStarted` |
-| `Server.Serve` | certificate warm-up fails or times out | log and keep serving (listeners are already bound); a later handshake may retry |
+| `Server.Serve` | certificate warm-up fails or times out | log and keep serving (listeners are already bound); a later handshake may retry outside a rate-limit window |
+| certificate fetch | CA rate limit (ACME 429) | `ErrCertificateRateLimited`; no issuance starts before the CA retry time, and handshakes fail fast with it (the status listener shows it) |
 | `Server.Serve` | TLS handler while the tailnet has no certificate domain | `ErrHTTPSNotEnabled`, the server fails before binding |
 | fallback dial | `forward:N` unreachable | close inbound conn, log, keep serving |
 

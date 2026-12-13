@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -19,6 +20,17 @@ import (
 type certPairer interface {
 	CertPairWithValidity(ctx context.Context, domain string, minValidity time.Duration) (certPEM, keyPEM []byte, err error)
 }
+
+// Certificate fetch errors, tabled so callers can match them with errors.Is.
+var (
+	// ErrCertificateRateLimited reports that the CA asked for a wait before
+	// the next certificate issuance attempt.
+	ErrCertificateRateLimited = errors.New("certificate issuance rate-limited")
+	// ErrCertificateEmpty reports that the fetch returned no pair.
+	ErrCertificateEmpty = errors.New("certificate fetch returned no pair")
+	// ErrCertificateExpiring reports that a fetched pair expires too soon.
+	ErrCertificateExpiring = errors.New("certificate expires too soon")
+)
 
 // CertState is the node certificate lifecycle reported on the status page.
 type CertState string
@@ -128,7 +140,7 @@ func (s *Server) handshakeCertificate(ctx context.Context, issuer certPairer, do
 		}
 		cert, ok := res.Val.(*tls.Certificate)
 		if !ok || cert == nil {
-			return nil, fmt.Errorf("certificate for %s: empty result", domain)
+			return nil, fmt.Errorf("certificate for %s: %w", domain, ErrCertificateEmpty)
 		}
 		return cert, nil
 	case <-wait.Done():
@@ -145,7 +157,7 @@ func (s *Server) fetchCertificateOnce(ctx context.Context, issuer certPairer, do
 	}
 	cert, ok := res.Val.(*tls.Certificate)
 	if !ok || cert == nil {
-		return nil, fmt.Errorf("certificate for %s: empty result", domain)
+		return nil, fmt.Errorf("certificate for %s: %w", domain, ErrCertificateEmpty)
 	}
 	return cert, nil
 }
@@ -178,7 +190,7 @@ func (s *Server) certRetryGate() error {
 	if wait <= 0 {
 		return nil
 	}
-	return fmt.Errorf("certificate issuance rate-limited until %s (in %s)",
+	return fmt.Errorf("%w until %s (in %s)", ErrCertificateRateLimited,
 		cur.retryAt.UTC().Format(time.RFC3339), wait.Round(time.Second))
 }
 
@@ -204,7 +216,7 @@ func (s *Server) fetchCertificate(ctx context.Context, issuer certPairer, domain
 		return nil, err
 	}
 	if time.Now().Add(certExpiryMargin).After(pair.notAfter) {
-		err := fmt.Errorf("certificate for %s expires at %s", domain, pair.notAfter.Format(time.RFC3339))
+		err := fmt.Errorf("certificate for %s: %w at %s", domain, ErrCertificateExpiring, pair.notAfter.Format(time.RFC3339))
 		s.reportCertificateFailure(err)
 		return nil, err
 	}
