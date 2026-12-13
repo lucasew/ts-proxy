@@ -32,6 +32,10 @@ func (c *serverCmd) Run(ctx context.Context) error {
 		return ErrNoServers
 	}
 
+	// A CA rate limit must reach the certificate fetch instead of being retried
+	// inside tailscaled until the fetch timeout.
+	server.SurfaceACMERateLimits()
+
 	fmt.Fprint(os.Stderr, "Configured servers:\n")
 	fmt.Fprint(os.Stderr, cfg.DisplayString())
 	fmt.Fprintln(os.Stderr)
