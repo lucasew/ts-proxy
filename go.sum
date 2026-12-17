@@ -462,8 +462,8 @@ github.com/lewtec/leaven-tree-sitter/grammar/c v0.0.0-20260927191427-b55c533d023
 github.com/lewtec/leaven-tree-sitter/grammar/c v0.0.0-20260927191427-b55c533d023c/go.mod h1:p9N3TEf+MIH1fRAlRANlY1qKjXCQhCCuoHxpIcA6RAw=
 github.com/lewtec/leaven-tree-sitter/grammar/make v0.0.0-20260927191427-b55c533d023c h1:ZeHHv646GYjOU5DPnqAvbnE4MnT3mAXN2dPWljs7BNY=
 github.com/lewtec/leaven-tree-sitter/grammar/make v0.0.0-20260927191427-b55c533d023c/go.mod h1:IB7OVNZwS8puiE6bD8zgRaaJK5J1+3iOwPtPh7TfSII=
-github.com/lewtec/lewkit v0.0.0-20261205213455-4524938a03de h1:8ynMLUGKsD7J1CbprTIAgx2BLaUKbwfP8fzkUWKaVog=
-github.com/lewtec/lewkit v0.0.0-20261205213455-4524938a03de/go.mod h1:iBUzZdu3M5wjA7JQV0FLeM+SE8BeYz2WeLD/27BUuhQ=
+github.com/lewtec/lewkit v0.0.0-20261216122621-f01be884f759 h1:mcXVkvsFwGLdG3IDzvIudFSqPBJisEPOizU9Ifdg6z8=
+github.com/lewtec/lewkit v0.0.0-20261216122621-f01be884f759/go.mod h1:iBUzZdu3M5wjA7JQV0FLeM+SE8BeYz2WeLD/27BUuhQ=
 github.com/lewtec/wazero-tree-sitter/grammar v0.0.0-20260927175003-766673523e06 h1:qYGqfJ5fiQeRfSxsvcOwVbADQsZy8raGYr6l1EpaaOc=
 github.com/lewtec/wazero-tree-sitter/grammar v0.0.0-20260927175003-766673523e06/go.mod h1:xwgf7PJSOWRAqcuffR314NyyEYgsyeTP/Y1FxvykQBk=
 github.com/lib/pq v1.12.3 h1:tTWxr2YLKwIvK90ZXEw8GP7UFHtcbTtty8zsI+YjrfQ=
