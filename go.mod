@@ -3,7 +3,6 @@ module github.com/lucasew/ts-proxy
 go 1.27.4
 
 require (
-	// Pinned below v0.3.1100: lewkit's generated templ code still uses templ.ResolveAttributeValue and templ.JoinURLErrs, which v0.3.1100 removed.
 	github.com/a-h/templ v0.3.1070
 	github.com/lewtec/lewkit v0.0.0-20261205213455-4524938a03de
 	github.com/stretchr/testify v1.12.1
